@@ -1,4 +1,5 @@
 from PIL import Image, ImageEnhance, ImageOps
+import torch
 from torch.utils.data import Dataset
 from transformers import CLIPProcessor
 from pathlib import Path
@@ -6,25 +7,17 @@ import random
 import hashlib
 import json
 from collections import defaultdict
-from typing import Dict, List, Optional, Sequence, Set
+from typing import Optional, Sequence, Set
 
-from utils.helpers import load_json
+from utils.helpers import load_json, resolve_project_path as _to_abs
 from utils.config import Config
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PROMPT_PREFIX = "a painting that evokes "
 
 print(
     f"Dataset: loading CLIP processor '{Config.MODEL_NAME}'...",
     flush=True,
 )
-
-def _to_abs(path_value):
-    path = Path(path_value)
-    if path.is_absolute():
-        return path
-    return (PROJECT_ROOT / path).resolve()
-
 
 def normalize_emotion_text(text):
     text = str(text).strip().lower()
@@ -317,7 +310,7 @@ class ArtDataset(Dataset):
     def __len__(self):
         return len(self.data)
 
-    def sample_negative_emotion(self, image_key, current_emotion=None, rng=None, candidate_pool=None):
+    def sample_negative_emotion(self, image_key, rng=None, candidate_pool=None):
         rng = rng or random
 
         positives = self.image_to_emotions.get(image_key, set())
@@ -376,6 +369,7 @@ def collate_fn(batch):
     texts = [item["text"] for item in batch]
     emotions = [item.get("emotion") for item in batch]
     image_keys = [item.get("image_key") for item in batch]
+    scores = [item.get("score") for item in batch]
 
     inputs = processor(
         text=texts,
@@ -390,4 +384,6 @@ def collate_fn(batch):
     inputs["raw_texts"] = texts
     inputs["raw_emotions"] = emotions
     inputs["image_keys"] = image_keys
+    if all(score is not None for score in scores):
+        inputs["raw_scores"] = torch.tensor(scores, dtype=torch.float32)
     return inputs

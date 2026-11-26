@@ -17,7 +17,7 @@ Traditional emotion classification systems are limited to a fixed set of labels.
 | Vision + Text Encoder | OpenAI CLIP (`ViT-B/32`) |
 | Framework             | PyTorch                  |
 | Language              | Python 3.10+             |
-| Datasets              | WikiArt, ArtEmis         |
+| Datasets              | WikiArt, ArtEmis, FeelingBlue |
 
 ---
 
@@ -88,13 +88,70 @@ runtime does not support worker processes.
 
 General evaluation uses the same seen-emotion and image-disjoint training
 split as training. Strict zero-shot evaluation is reported separately on the
-held-out emotions. Pair accuracy uses a threshold calibrated on the seen
-validation split; the fixed `0.5` cutoff is not meaningful for temperature-
-scaled CLIP logits.
+held-out emotions. The pair-matching threshold is selected to maximize F1 on
+seen validation data, then reused for zero-shot evaluation; the fixed `0.5`
+cutoff is not meaningful for temperature-scaled CLIP logits.
 
 Run `src/evaluate.py` before `src/zero-short-evaluation.py` so the seen-
 validation threshold is available; zero-shot evaluation fails explicitly when
 that calibration is missing rather than reporting a misleading 50% accuracy.
+
+To train and evaluate five independent seeds while keeping the data split fixed:
+
+```bash
+python src/evaluate_multiple_runs.py
+```
+
+The script runs training, seen-validation evaluation, and strict zero-shot
+evaluation for each seed. It stores checkpoints and per-run results under
+`data/multi_run_results/`, then writes aggregate mean and standard deviation
+to `aggregate_results.json` and `aggregate_metrics.csv`. Choose a new or empty
+output directory with `--output-dir` for each experiment; change the seeds or
+split with `--seeds` and `--split-seed`. By default, training samples less
+frequent emotion records more often (`--class-weight-power 0.5`); use
+`--class-weight-power 0` to run the ordinary shuffled-sampling comparison.
+
+### FeelingBlue dataset mode
+
+The same model and training loop can use FeelingBlue's derived relative-score
+CSV. Set `Config.DATASET_NAME` to `"feelingblue"` in `utils/config.py`, then set
+`Config.FEELINGBLUE_ROOT` to the Kaggle input folder. The expected layout is:
+
+```text
+<FeelingBlue root>/
+└── corpora/
+    ├── feelingblue_relative_scores.csv
+    └── wikiart/
+        └── <image files referenced by the CSV>
+```
+
+In a Kaggle Notebook, set these before importing project modules or starting
+the pipeline:
+
+```python
+import os
+os.environ["CLIP_DATASET_NAME"] = "feelingblue"
+os.environ["FEELINGBLUE_ROOT"] = "/kaggle/input/<your-feelingblue-dataset>"
+```
+
+Alternatively, set `FEELINGBLUE_SCORE_FILE` and `FEELINGBLUE_IMAGE_DIR`
+environment variables to the exact paths. FeelingBlue scores are used as
+relative rankings: training compares images for the same emotion, and
+validation reports macro Spearman correlation and pairwise ranking accuracy.
+Images are split before training to prevent an image appearing in both train
+and validation. FeelingBlue does not run the ArtEmis held-out-emotion
+zero-shot evaluation because its score task uses the emotions during training.
+
+Run the same multi-run entry point:
+
+```bash
+python src/evaluate_multiple_runs.py
+```
+
+It trains each seed and evaluates FeelingBlue ranking metrics, writing outputs
+under `/kaggle/working/feelingblue_multi_run_results/` on Kaggle (or
+`data/feelingblue_multi_run_results/` locally) by default. Change
+`Config.DATASET_NAME` back to `"artemis"` to use the WikiArt–ArtEmis pipeline.
 
 ---
 

@@ -1,10 +1,8 @@
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
-import re
+from torch.utils.data import DataLoader, WeightedRandomSampler
 import random
 import json
-import hashlib
 import csv
 import os
 
@@ -15,15 +13,16 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 from src.dataset import (
     ArtDataset,
     collate_fn,
-    processor,
     compute_zero_shot_emotion_split,
     compute_zero_shot_split_signature,
 )
+from src.feelingblue import FeelingBlueDataset, relative_ranking_loss
 from src.model import CLIPFineTuner
+from src.sampling import class_balanced_record_weights
 from utils.config import Config
+from utils.helpers import resolve_project_path as _to_abs
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 def _make_grad_scaler(use_amp: bool):
     if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
         return torch.amp.GradScaler("cuda", enabled=use_amp)
@@ -53,14 +52,15 @@ def _move_to_device(batch, device, non_blocking):
     return {k: v.to(device, non_blocking=non_blocking) for k, v in batch.items()}
 
 
-def _make_loader(dataset, shuffle, batch_size, drop_last=False):
+def _make_loader(dataset, shuffle, batch_size, drop_last=False, sampler=None):
     num_workers = int(getattr(Config, "NUM_WORKERS", 2))
     pin_memory = bool(getattr(Config, "PIN_MEMORY", True)) and torch.cuda.is_available()
     persistent_workers = bool(getattr(Config, "PERSISTENT_WORKERS", True)) and num_workers > 0
 
     kwargs = {
         "batch_size": batch_size,
-        "shuffle": shuffle,
+        "shuffle": shuffle and sampler is None,
+        "sampler": sampler,
         "drop_last": bool(drop_last),
         "collate_fn": collate_fn,
         "num_workers": num_workers,
@@ -74,8 +74,27 @@ def _make_loader(dataset, shuffle, batch_size, drop_last=False):
     return DataLoader(dataset, **kwargs)
 
 
-def _safe_load_model_state(model, state_dict):
-    model.load_checkpoint_state_dict(state_dict)
+def _make_training_sampler(dataset):
+    power = float(getattr(Config, "CLASS_WEIGHT_POWER", 0.0))
+    if power == 0:
+        return None
+
+    weights = class_balanced_record_weights(
+        dataset.data,
+        dataset.emotion_frequency,
+        power=power,
+        max_weight=getattr(Config, "CLASS_WEIGHT_MAX", 4.0),
+    )
+    print(
+        f"Class-balanced sampling enabled: power={power:g}, "
+        f"maximum weight={getattr(Config, 'CLASS_WEIGHT_MAX', 4.0):g}",
+        flush=True,
+    )
+    return WeightedRandomSampler(
+        weights=weights,
+        num_samples=len(weights),
+        replacement=True,
+    )
 
 
 def _build_optimizer(model):
@@ -133,36 +152,6 @@ def _build_optimizer(model):
     return torch.optim.AdamW(param_groups)
 
 
-# PATH HELPERS
-def _to_abs(path_value):
-    path = Path(path_value)
-    return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
-
-
-def _checkpoint_dir() -> Path:
-    return _to_abs(getattr(Config, "TRAINING_CHECKPOINT_FILE", Config.CHECKPOINT_FILE)).parent / "epoch_checkpoints"
-
-
-# CHECKPOINT UTILS
-def _extract_epoch(path: Path):
-    match = re.search(r"epoch_(\d+)\.pth$", path.name)
-    return int(match.group(1)) if match else None
-
-
-def _latest_epoch_checkpoint(ckpt_dir: Path):
-    checkpoints = []
-    for path in ckpt_dir.glob("epoch_*.pth"):
-        epoch_idx = _extract_epoch(path)
-        if epoch_idx is not None:
-            checkpoints.append((epoch_idx, path))
-
-    if not checkpoints:
-        return None
-
-    checkpoints.sort(key=lambda x: x[0])
-    return checkpoints[-1][1]
-
-
 def _checkpoint_candidates():
     candidates = []
     resume_path = _to_abs(getattr(Config, "TRAINING_CHECKPOINT_FILE", Config.CHECKPOINT_FILE))
@@ -185,15 +174,7 @@ def _checkpoint_candidates():
     return candidates
 
 
-def _cleanup_old_checkpoints(ckpt_dir: Path, keep=3):
-    files = sorted(ckpt_dir.glob("epoch_*.pth"), key=_extract_epoch)
-    if len(files) > keep:
-        for f in files[:-keep]:
-            f.unlink()
-            print(f"Deleted old checkpoint: {f}")
-
-
-def _save_latest_checkpoint(ckpt_dir, epoch, model, optimizer, scaler, scheduler=None):
+def _save_latest_checkpoint(epoch, model, optimizer, scaler, scheduler=None):
     checkpoint_path = _to_abs(
         getattr(Config, "TRAINING_CHECKPOINT_FILE", Config.CHECKPOINT_FILE)
     )
@@ -337,7 +318,6 @@ def _run_epoch(
     use_amp,
     device,
     dataset,
-    rng,
     train_mode,
     return_details=False,
 ):
@@ -353,6 +333,9 @@ def _run_epoch(
     total_gradient_norm = 0.0
     nonfinite_batches = 0
     batch_records = []
+    validation_rank_logits = []
+    validation_rank_scores = []
+    validation_rank_emotions = []
     steps = 0
     skipped = 0
 
@@ -375,11 +358,17 @@ def _run_epoch(
 
         emotions = batch.pop("raw_emotions", None)
         image_keys = batch.pop("image_keys", None)
+        raw_scores = batch.pop("raw_scores", None)
         batch.pop("raw_texts", None)
 
         if not emotions or not image_keys:
             skipped += 1
             continue
+        is_relative_ranking = (
+            getattr(dataset, "task_type", None) == "relative_ranking"
+        )
+        if is_relative_ranking and raw_scores is None:
+            raise RuntimeError("FeelingBlue batches must include relative scores.")
 
         batch = _move_to_device(batch, device=device, non_blocking=non_blocking)
         if train_mode:
@@ -397,48 +386,78 @@ def _run_epoch(
                         f"{'Train' if train_mode else 'Validation'}: first batch forward pass...",
                         flush=True,
                     )
-                logits = model.contrastive_logits(
-                    pixel_values=batch["pixel_values"],
-                    input_ids=batch["input_ids"],
-                    attention_mask=batch["attention_mask"],
-                )
-                contrastive_loss = _multi_positive_contrastive_loss(
-                    logits, image_keys, emotions, dataset
-                )
-                positive_mask = torch.zeros(
-                    logits.shape,
-                    dtype=torch.bool,
-                    device=logits.device,
-                )
-                for row, (image_key, emotion) in enumerate(zip(image_keys, emotions)):
-                    image_emotions = dataset.image_to_emotions.get(image_key, {emotion})
-                    for column, candidate_emotion in enumerate(emotions):
-                        if candidate_emotion in image_emotions:
-                            positive_mask[row, column] = True
-                hard_negative_loss = _hard_negative_margin_loss(
-                    logits,
-                    positive_mask,
-                    getattr(Config, "HARD_NEGATIVE_MARGIN", 0.05),
-                )
-                hard_negative_weight = float(
-                    getattr(Config, "HARD_NEGATIVE_WEIGHT", 0.0)
-                )
-                pos_indices = torch.arange(logits.shape[0], device=device)
-                pos_logits = logits[pos_indices, pos_indices]
-                negative_mask = ~torch.eye(
-                    logits.shape[0], dtype=torch.bool, device=device
-                )
-                neg_logits = logits.masked_fill(~negative_mask, float("-inf"))
-                neg_logits = neg_logits.max(dim=1).values
-                loss_components = {
-                    "total": contrastive_loss + hard_negative_weight * hard_negative_loss,
-                    "positive_loss": contrastive_loss,
-                    "negative_loss": hard_negative_loss,
-                    "ranking_loss": torch.zeros_like(contrastive_loss),
-                }
-                bce_loss = contrastive_loss
-                kd_loss = torch.zeros((), device=device)
-                loss = loss_components["total"]
+                if is_relative_ranking:
+                    pos_logits = model.pair_logits(
+                        pixel_values=batch["pixel_values"],
+                        input_ids=batch["input_ids"],
+                        attention_mask=batch["attention_mask"],
+                        temperature=Config.TEMPERATURE,
+                    )
+                    ranking_loss = relative_ranking_loss(
+                        pos_logits,
+                        emotions,
+                        raw_scores,
+                    )
+                    if not train_mode:
+                        validation_rank_logits.append(pos_logits.detach().float().cpu())
+                        validation_rank_scores.append(
+                            torch.as_tensor(raw_scores, dtype=torch.float32).cpu()
+                        )
+                        validation_rank_emotions.extend(emotions)
+                    neg_logits = None
+                    zero_loss = ranking_loss * 0.0
+                    loss_components = {
+                        "total": ranking_loss,
+                        "positive_loss": zero_loss,
+                        "negative_loss": zero_loss,
+                        "ranking_loss": ranking_loss,
+                    }
+                    bce_loss = ranking_loss
+                    kd_loss = zero_loss
+                    loss = ranking_loss
+                else:
+                    logits = model.contrastive_logits(
+                        pixel_values=batch["pixel_values"],
+                        input_ids=batch["input_ids"],
+                        attention_mask=batch["attention_mask"],
+                    )
+                    contrastive_loss = _multi_positive_contrastive_loss(
+                        logits, image_keys, emotions, dataset
+                    )
+                    positive_mask = torch.zeros(
+                        logits.shape,
+                        dtype=torch.bool,
+                        device=logits.device,
+                    )
+                    for row, (image_key, emotion) in enumerate(zip(image_keys, emotions)):
+                        image_emotions = dataset.image_to_emotions.get(image_key, {emotion})
+                        for column, candidate_emotion in enumerate(emotions):
+                            if candidate_emotion in image_emotions:
+                                positive_mask[row, column] = True
+                    hard_negative_loss = _hard_negative_margin_loss(
+                        logits,
+                        positive_mask,
+                        getattr(Config, "HARD_NEGATIVE_MARGIN", 0.05),
+                    )
+                    hard_negative_weight = float(
+                        getattr(Config, "HARD_NEGATIVE_WEIGHT", 0.0)
+                    )
+                    pos_indices = torch.arange(logits.shape[0], device=device)
+                    pos_logits = logits[pos_indices, pos_indices]
+                    negative_mask = ~torch.eye(
+                        logits.shape[0], dtype=torch.bool, device=device
+                    )
+                    neg_logits = logits.masked_fill(~negative_mask, float("-inf"))
+                    neg_logits = neg_logits.max(dim=1).values
+                    loss_components = {
+                        "total": contrastive_loss + hard_negative_weight * hard_negative_loss,
+                        "positive_loss": contrastive_loss,
+                        "negative_loss": hard_negative_loss,
+                        "ranking_loss": torch.zeros_like(contrastive_loss),
+                    }
+                    bce_loss = contrastive_loss
+                    kd_loss = torch.zeros((), device=device)
+                    loss = loss_components["total"]
 
         if not torch.isfinite(loss).item():
             nonfinite_batches += 1
@@ -476,13 +495,18 @@ def _run_epoch(
         total_negative_loss += loss_components["negative_loss"].item()
         total_ranking_loss += loss_components["ranking_loss"].item()
         total_positive_logit += pos_logits.detach().float().mean().item()
-        total_negative_logit += neg_logits.detach().float().mean().item()
-        valid_negative_count = sum(
-            1
-            for image_key in image_keys
-            if any(
-                name not in dataset.image_to_emotions.get(image_key, set())
-                for name in dataset.emotions
+        if neg_logits is not None:
+            total_negative_logit += neg_logits.detach().float().mean().item()
+        valid_negative_count = (
+            0
+            if is_relative_ranking
+            else sum(
+                1
+                for image_key in image_keys
+                if any(
+                    name not in dataset.image_to_emotions.get(image_key, set())
+                    for name in dataset.emotions
+                )
             )
         )
         total_valid_negatives += valid_negative_count
@@ -502,7 +526,11 @@ def _run_epoch(
                     ),
                     "gradient_norm": gradient_norm,
                     "positive_logit_avg": pos_logits.detach().float().mean().item(),
-                    "negative_logit_avg": neg_logits.detach().float().mean().item(),
+                    "negative_logit_avg": (
+                        neg_logits.detach().float().mean().item()
+                        if neg_logits is not None
+                        else 0.0
+                    ),
                     "emotion_distribution": json.dumps(
                         {
                             emotion: emotions.count(emotion)
@@ -516,7 +544,13 @@ def _run_epoch(
                 }
             )
 
-        if train_mode and step % 50 == 0:
+        if is_relative_ranking and train_mode and step % 50 == 0:
+            print(
+                f"Step {step} | Relative ranking loss {bce_loss.item():.4f} | "
+                f"Grad {gradient_norm:.4f} | "
+                f"Mean score {pos_logits.detach().float().mean().item():.4f}"
+            )
+        elif train_mode and step % 50 == 0:
             print(
                 f"Step {step} | BCE {bce_loss.item():.4f} | "
                 f"Pos {loss_components['positive_loss'].item():.4f} | "
@@ -534,9 +568,20 @@ def _run_epoch(
             )
 
     avg_loss = total_loss / max(steps, 1)
+    avg_bce_loss = total_bce_loss / max(steps, 1)
+    avg_ranking_loss = total_ranking_loss / max(steps, 1)
+    if not train_mode and validation_rank_logits:
+        validation_loss = relative_ranking_loss(
+            torch.cat(validation_rank_logits),
+            validation_rank_emotions,
+            torch.cat(validation_rank_scores),
+        ).item()
+        avg_loss = validation_loss
+        avg_bce_loss = validation_loss
+        avg_ranking_loss = validation_loss
     result = (
         avg_loss,
-        total_bce_loss / max(steps, 1),
+        avg_bce_loss,
         total_kd_loss / max(steps, 1),
         steps,
         skipped,
@@ -545,11 +590,11 @@ def _run_epoch(
         return result
     return {
         "loss": avg_loss,
-        "bce": total_bce_loss / max(steps, 1),
+        "bce": avg_bce_loss,
         "kd": total_kd_loss / max(steps, 1),
         "positive_pair_loss": total_positive_loss / max(steps, 1),
         "negative_pair_loss": total_negative_loss / max(steps, 1),
-        "ranking_loss": total_ranking_loss / max(steps, 1),
+        "ranking_loss": avg_ranking_loss,
         "positive_logit_avg": total_positive_logit / max(steps, 1),
         "negative_logit_avg": total_negative_logit / max(steps, 1),
         "learning_rate": (
@@ -606,6 +651,12 @@ def _append_training_history(epoch, phase, metrics):
 
 # TRAIN
 def train():
+    run_seed = int(os.getenv("RUN_SEED", getattr(Config, "SPLIT_SEED", 42)))
+    random.seed(run_seed)
+    torch.manual_seed(run_seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(run_seed)
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     _setup_cuda_backend()
     print(
@@ -617,47 +668,70 @@ def train():
     val_split = getattr(Config, "VAL_SPLIT", 0.2)
 
     print("Training startup: loading all dataset records...", flush=True)
-    all_dataset = ArtDataset(split="all", val_ratio=val_split, split_seed=split_seed)
-    print(
-        f"Training startup: all dataset ready ({len(all_dataset)} records, "
-        f"{len(all_dataset.image_to_emotions)} images).",
-        flush=True,
-    )
-    split_plan = compute_zero_shot_emotion_split(all_dataset.data)
-    seen_emotions = split_plan["seen_emotions"]
-    holdout_emotions = split_plan["holdout_emotions"]
-    holdout_image_keys = {
-        image_key
-        for image_key, emotions in all_dataset.image_to_emotions.items()
-        if set(emotions).intersection(holdout_emotions)
-    }
-    split_signature = _compute_split_signature(split_plan)
+    if Config.DATASET_NAME == "artemis":
+        all_dataset = ArtDataset(
+            split="all", val_ratio=val_split, split_seed=split_seed
+        )
+        print(
+            f"Training startup: all dataset ready ({len(all_dataset)} records, "
+            f"{len(all_dataset.image_to_emotions)} images).",
+            flush=True,
+        )
+        split_plan = compute_zero_shot_emotion_split(all_dataset.data)
+        seen_emotions = split_plan["seen_emotions"]
+        holdout_emotions = split_plan["holdout_emotions"]
+        holdout_image_keys = {
+            image_key
+            for image_key, emotions in all_dataset.image_to_emotions.items()
+            if set(emotions).intersection(holdout_emotions)
+        }
+        split_signature = _compute_split_signature(split_plan)
 
-    print(
-        "Strict zero-shot plan | "
-        f"source={split_plan['source']} | seen_train={len(seen_emotions)} | holdout_eval={len(holdout_emotions)}"
-    )
-    print(f"Holdout emotions (excluded from training): {holdout_emotions}")
+        print(
+            "Strict zero-shot plan | "
+            f"source={split_plan['source']} | seen_train={len(seen_emotions)} | "
+            f"holdout_eval={len(holdout_emotions)}"
+        )
+        print(f"Holdout emotions (excluded from training): {holdout_emotions}")
 
-    train_dataset = ArtDataset(
-        split="train",
-        val_ratio=val_split,
-        split_seed=split_seed,
-        allowed_emotions=seen_emotions,
-        excluded_image_keys=holdout_image_keys,
-    )
-    val_dataset = ArtDataset(
-        split="val",
-        val_ratio=val_split,
-        split_seed=split_seed,
-        allowed_emotions=seen_emotions,
-        excluded_image_keys=holdout_image_keys,
-    )
+        train_dataset = ArtDataset(
+            split="train",
+            val_ratio=val_split,
+            split_seed=split_seed,
+            allowed_emotions=seen_emotions,
+            excluded_image_keys=holdout_image_keys,
+        )
+        val_dataset = ArtDataset(
+            split="val",
+            val_ratio=val_split,
+            split_seed=split_seed,
+            allowed_emotions=seen_emotions,
+            excluded_image_keys=holdout_image_keys,
+        )
+    elif Config.DATASET_NAME == "feelingblue":
+        all_dataset = FeelingBlueDataset(
+            split="all", val_ratio=val_split, split_seed=split_seed
+        )
+        train_dataset = FeelingBlueDataset(
+            split="train", val_ratio=val_split, split_seed=split_seed
+        )
+        val_dataset = FeelingBlueDataset(
+            split="val", val_ratio=val_split, split_seed=split_seed
+        )
+        split_signature = all_dataset.split_signature
+        print(
+            "FeelingBlue split | "
+            f"train={len(train_dataset)} records, validation={len(val_dataset)} "
+            f"records, emotions={all_dataset.emotions}; images are split before "
+            "training so the same image cannot occur in both sets.",
+            flush=True,
+        )
+    else:
+        raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
 
     if len(train_dataset) == 0:
         raise RuntimeError(
-            "Training split is empty because no source images could be resolved. "
-            "Configure Config.BASE_PATH or WIKIART_PATH; pairs.json was not modified."
+            "Training split is empty. Check the selected dataset's paths and files."
         )
     print(
         f"Training startup: train={len(train_dataset)} records, "
@@ -678,11 +752,13 @@ def train():
         and len(train_dataset) >= int(Config.BATCH_SIZE)
     )
 
+    train_sampler = _make_training_sampler(train_dataset)
     train_loader = _make_loader(
         train_dataset,
         shuffle=True,
         batch_size=Config.BATCH_SIZE,
         drop_last=train_drop_last,
+        sampler=train_sampler,
     )
     val_loader = _make_loader(
         val_dataset,
@@ -715,7 +791,6 @@ def train():
         print(f"Using single CUDA GPU: {active_gpu_ids[0] if active_gpu_ids else 0}")
 
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    total_params = sum(p.numel() for p in model.parameters())
     if trainable_params == 0:
         raise RuntimeError("No trainable parameters found.")
 
@@ -757,9 +832,6 @@ def train():
         print("No epochs requested for this run.")
         return
 
-    rng_train = random.Random(getattr(Config, "NEGATIVE_SEED", 123))
-    val_seed = getattr(Config, "NEGATIVE_SEED", 123) + 1
-
     print(f"Train pairs: {len(train_dataset)} | Val pairs: {len(val_dataset)}")
 
     # TRAIN LOOP
@@ -778,7 +850,6 @@ def train():
             use_amp=use_amp,
             device=device,
             dataset=train_dataset,
-            rng=rng_train,
             train_mode=True,
             return_details=True,
         )
@@ -792,8 +863,6 @@ def train():
             raise RuntimeError("No valid training batches were produced.")
 
         if len(val_dataset) > 0:
-            # Reuse the same validation negatives each epoch for comparable model selection.
-            rng_val = random.Random(val_seed)
             val_metrics = _run_epoch(
                 model=model,
                 loader=val_loader,
@@ -802,7 +871,6 @@ def train():
                 use_amp=False,
                 device=device,
                 dataset=val_dataset,
-                rng=rng_val,
                 train_mode=False,
                 return_details=True,
             )
@@ -815,13 +883,23 @@ def train():
             val_loss, val_bce, val_kd, val_steps, val_skipped = train_loss, train_bce, train_kd, 0, 0
             val_metrics = train_metrics
 
-        print(
-            f"Epoch {epoch + 1} | Train BCE: {train_bce:.4f} | "
-            f"Train KD: {train_kd:.4f} | Train Total: {train_loss:.4f} "
-            f"(steps={train_steps}, skipped={train_skipped}) | "
-            f"Val BCE: {val_bce:.4f} | Val KD: {val_kd:.4f} | "
-            f"Val Total: {val_loss:.4f} (steps={val_steps}, skipped={val_skipped})"
-        )
+        if getattr(train_dataset, "task_type", None) == "relative_ranking":
+            print(
+                f"Epoch {epoch + 1} | Train ranking loss: "
+                f"{train_metrics['ranking_loss']:.4f} | "
+                f"Train total: {train_loss:.4f} (steps={train_steps}, "
+                f"skipped={train_skipped}) | "
+                f"Validation ranking loss: {val_metrics['ranking_loss']:.4f} "
+                f"(steps={val_steps}, skipped={val_skipped})"
+            )
+        else:
+            print(
+                f"Epoch {epoch + 1} | Train BCE: {train_bce:.4f} | "
+                f"Train KD: {train_kd:.4f} | Train Total: {train_loss:.4f} "
+                f"(steps={train_steps}, skipped={train_skipped}) | "
+                f"Val BCE: {val_bce:.4f} | Val KD: {val_kd:.4f} | "
+                f"Val Total: {val_loss:.4f} (steps={val_steps}, skipped={val_skipped})"
+            )
         _append_training_history(epoch + 1, "train", train_metrics)
         _append_training_history(epoch + 1, "validation", val_metrics)
         scheduler.step()
@@ -835,7 +913,11 @@ def train():
         checkpoint_due = True
         # Select by supervised validation matching/ranking loss; KD is a training
         # regularizer and should not decide which checkpoint is deployed.
-        selection_metric = val_bce
+        selection_metric = (
+            val_metrics["ranking_loss"]
+            if getattr(train_dataset, "task_type", None) == "relative_ranking"
+            else val_bce
+        )
         improved = selection_metric < best_loss
 
         # Persist progress only at configured checkpoint boundaries.
@@ -859,7 +941,6 @@ def train():
         model._best_loss = best_loss
         if checkpoint_due:
             _save_latest_checkpoint(
-                None,
                 epoch,
                 model,
                 optimizer,

@@ -112,6 +112,12 @@ def get_top_emotions(row, k=2):
 
 # PREPROCESSING
 def preprocess():
+    if Config.DATASET_NAME != "artemis":
+        raise RuntimeError(
+            "preprocess.py creates the ArtEmis pairs.json only. FeelingBlue "
+            "uses its relative-score CSV directly and does not need preprocessing."
+        )
+
     wikiart_root, artemis_root = get_dataset_roots()
 
     print("Building image index using classes.csv...")

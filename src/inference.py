@@ -6,12 +6,9 @@ from transformers import CLIPProcessor
 from torch.utils.data import DataLoader, Dataset
 
 from src.model import CLIPFineTuner
-from src.dataset import format_emotion_prompt, format_emotion_prompts, resolve_image_path
-from utils.helpers import load_json
+from src.dataset import format_emotion_prompts, resolve_image_path
+from utils.helpers import load_json, resolve_project_path as _to_abs
 from utils.config import Config
-
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def calibrate_rejection_thresholds(top1_scores, margins, quantile=0.05):
@@ -28,18 +25,6 @@ def calibrate_rejection_thresholds(top1_scores, margins, quantile=0.05):
         "quantile": q,
         "samples": len(top1_scores),
     }
-
-
-def _to_abs(path_value):
-    path = Path(path_value)
-    return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
-
-
-def _calibrate_emotion_probabilities(logits, emotion_list, painting_probability):
-    # Do not force a confident-looking winner by rewriting the softmax scores.
-    # The painting detector remains a separate signal in the UI; emotion scores
-    # reflect only the relative CLIP similarities among the requested labels.
-    return torch.softmax(logits, dim=0)
 
 
 class SearchEngine:
@@ -279,12 +264,7 @@ class SearchEngine:
             text_emb = F.normalize(text_emb, dim=-1)
 
         logits = ((image_emb @ text_emb.T) / Config.TEMPERATURE).squeeze(0)
-        painting_probability = self.painting_probability(image)
-        probabilities = _calibrate_emotion_probabilities(
-            logits,
-            emotion_list,
-            painting_probability,
-        )
+        probabilities = torch.softmax(logits, dim=0)
         ranked = sorted(
             zip(emotion_list, logits.cpu().tolist(), probabilities.cpu().tolist()),
             key=lambda item: item[1],

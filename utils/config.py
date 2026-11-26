@@ -39,6 +39,13 @@ def resolve_local_wikiart_path() -> Path:
 
 class Config:
 
+    # Select "artemis" or "feelingblue" for the shared training pipeline.
+    DATASET_NAME = os.getenv("CLIP_DATASET_NAME", "artemis").strip().lower()
+    if DATASET_NAME not in {"artemis", "feelingblue"}:
+        raise ValueError(
+            "CLIP_DATASET_NAME must be either 'artemis' or 'feelingblue'."
+        )
+
     # ENV DETECTION
     IS_KAGGLE = is_kaggle()
     IS_COLAB = is_colab()
@@ -62,6 +69,10 @@ class Config:
         WORK_DIR = LOCAL_WORK_DIR
         INPUT_MODEL_DIR = WORK_DIR
 
+    if os.getenv("CLIP_RUN_OUTPUT_DIR"):
+        WORK_DIR = Path(os.environ["CLIP_RUN_OUTPUT_DIR"]).expanduser().resolve()
+        INPUT_MODEL_DIR = WORK_DIR
+
     @staticmethod
     def _prefer_webapp(default_path: Path, webapp_name: str) -> Path:
         webapp_path = WEBAPP_DIR / webapp_name
@@ -71,13 +82,39 @@ class Config:
             return webapp_path
         return default_path
 
-    DATA_FILE = _prefer_webapp(WORK_DIR / "pairs.json", "pairs.json")
-    OUTPUT_MODELS_DIR = WORK_DIR / "models"
-    OUTPUT_LOGS_DIR = WORK_DIR / "logs"
-    OUTPUT_RESULTS_DIR = WORK_DIR / "results"
+    DATA_FILE = Path(
+        os.getenv(
+            "CLIP_DATA_FILE",
+            str(_prefer_webapp(WORK_DIR / "pairs.json", "pairs.json")),
+        )
+    )
+    FEELINGBLUE_ROOT = Path(
+        os.getenv("FEELINGBLUE_ROOT", str(PROJECT_ROOT / "data" / "FeelingBlue"))
+    ).expanduser()
+    FEELINGBLUE_SCORE_FILE = Path(
+        os.getenv(
+            "FEELINGBLUE_SCORE_FILE",
+            str(FEELINGBLUE_ROOT / "corpora" / "feelingblue_relative_scores.csv"),
+        )
+    ).expanduser()
+    FEELINGBLUE_IMAGE_DIR = Path(
+        os.getenv(
+            "FEELINGBLUE_IMAGE_DIR",
+            str(FEELINGBLUE_ROOT / "corpora" / "wikiart"),
+        )
+    ).expanduser()
+
+    DATASET_WORK_DIR = (
+        WORK_DIR / "feelingblue"
+        if DATASET_NAME == "feelingblue" and not os.getenv("CLIP_RUN_OUTPUT_DIR")
+        else WORK_DIR
+    )
+    OUTPUT_MODELS_DIR = DATASET_WORK_DIR / "models"
+    OUTPUT_LOGS_DIR = DATASET_WORK_DIR / "logs"
+    OUTPUT_RESULTS_DIR = DATASET_WORK_DIR / "results"
     _default_checkpoint = (
         OUTPUT_MODELS_DIR / "best_model.pt"
-        if IS_KAGGLE
+        if IS_KAGGLE or DATASET_NAME == "feelingblue"
         else _prefer_webapp(WORK_DIR / "clip_model.pth", "clip_model.pth")
     )
     CHECKPOINT_FILE = Path(
@@ -106,15 +143,15 @@ class Config:
     TRAINING_CHECKPOINT_FILE = OUTPUT_MODELS_DIR / "latest_checkpoint.pt"
     TRAINING_LOG_FILE = OUTPUT_LOGS_DIR / "training_history.csv"
     EVALUATION_RESULTS_FILE = OUTPUT_RESULTS_DIR / "evaluation_results.json"
-    SPLIT_SEED = 42
-    NEGATIVE_SEED = 123
+    SPLIT_SEED = int(os.getenv("SPLIT_SEED", "42"))
+    NEGATIVE_SEED = int(os.getenv("NEGATIVE_SEED", "123"))
 
     TEMPERATURE = 0.07
     LOSS_TYPE = "multi_positive_contrastive"
     HARD_NEGATIVE_WEIGHT = 0.1
     HARD_NEGATIVE_MARGIN = 0.05
-    CLASS_WEIGHT_POWER = 0.5
-    CLASS_WEIGHT_MAX = 4.0
+    CLASS_WEIGHT_POWER = float(os.getenv("CLASS_WEIGHT_POWER", "0.5"))
+    CLASS_WEIGHT_MAX = float(os.getenv("CLASS_WEIGHT_MAX", "4.0"))
     WARMUP_RATIO = 0.1
     SCHEDULER = "cosine"
     EARLY_STOPPING_ENABLED = False
@@ -157,7 +194,9 @@ class Config:
     ZERO_SHOT_HOLDOUT_RATIO = 0.2
     ZERO_SHOT_HOLDOUT_MIN_COUNT = 1
     ZERO_SHOT_MIN_HOLDOUT_EMOTIONS = 1
-    ZERO_SHOT_SPLIT_SEED = SPLIT_SEED
+    ZERO_SHOT_SPLIT_SEED = int(
+        os.getenv("ZERO_SHOT_SPLIT_SEED", str(SPLIT_SEED))
+    )
     PROMPT_TEMPLATES = (
         "a painting that evokes {emotion}",
         "an artwork expressing {emotion}",
