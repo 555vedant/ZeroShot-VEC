@@ -221,6 +221,19 @@ def _try_resume_training(
             if expected_split_signature and checkpoint_signature and checkpoint_signature != expected_split_signature:
                 print("Skipping checkpoint: training strategy or zero-shot split does not match current run.")
                 continue
+            checkpoint_epoch = (
+                int(checkpoint.get("epoch", 0)) if is_full_checkpoint else 0
+            )
+            if (
+                is_full_checkpoint
+                and not bool(getattr(Config, "RESUME_ADDITIONAL_EPOCHS", False))
+                and checkpoint_epoch >= int(getattr(Config, "EPOCHS", 0))
+            ):
+                print(
+                    f"Skipping checkpoint after epoch {checkpoint_epoch}: "
+                    f"configured total is {Config.EPOCHS} epochs. Starting fresh."
+                )
+                continue
             model.load_checkpoint_state_dict(state_dict)
 
             if is_full_checkpoint:
@@ -229,7 +242,7 @@ def _try_resume_training(
                     scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
                 if scaler is not None and checkpoint.get("scaler_state_dict"):
                     scaler.load_state_dict(checkpoint["scaler_state_dict"])
-                start_epoch = int(checkpoint.get("epoch", 0))
+                start_epoch = checkpoint_epoch
                 best_loss = float(checkpoint.get("best_loss", float("inf")))
             else:
                 start_epoch = 0

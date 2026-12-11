@@ -100,17 +100,21 @@ To train and evaluate with the configured seed count while keeping the data
 split fixed:
 
 ```bash
-python src/evaluate_multiple_runs.py
+python src/evaluate_multiple_runs.py --epochs 5
 ```
 
 By default, the pipeline uses five seeds: `(42, 43, 44, 45, 46)`. Change
 `TRAINING_SEEDS` in `utils/config.py` (or set the environment variable before
 importing project modules) to configure the runs; set it to `"42"` for one run.
-Multiple seeds repeat training from pretrained CLIP weights while keeping the
-split fixed, then summarize mean and standard deviation. Choose a new or empty
-output directory with `--output-dir`. By default, results go into a timestamped
-folder under the dataset's `*_multi_run_results` directory. Training samples
-less frequent emotion records more often (`--class-weight-power 0.5`); use
+`--epochs` is the total number of epochs for each seed. Each seed starts in its
+own fresh run directory, so an older checkpoint cannot silently add to or
+replace that seed's requested epoch count. After evaluation, the console prints
+per-seed metrics and a mean ± standard deviation summary; no aggregate CSV or
+JSON report is created. Checkpoints, training logs, and per-run evaluation
+artifacts are still saved in the run directory. By default, runs go into a
+timestamped folder under the dataset's `*_multi_run_results` directory; use
+`--output-dir` to choose another new or empty directory. Training samples less
+frequent emotion records more often (`--class-weight-power 0.5`); use
 `--class-weight-power 0` for ordinary shuffled sampling.
 
 ### Dataset-specific modules

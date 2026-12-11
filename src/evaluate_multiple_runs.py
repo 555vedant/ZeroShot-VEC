@@ -1,5 +1,4 @@
 import argparse
-import csv
 import json
 import math
 import os
@@ -95,24 +94,62 @@ def _aggregate(runs, metric_paths):
     return aggregate
 
 
-def _write_csv(path, runs, aggregate, metric_paths):
-    metric_columns = [".".join(metric_path) for metric_path in metric_paths]
-    columns = ["row_type", "seed"] + metric_columns
+def _format_metric(value, metric_name):
+    if value is None:
+        return "n/a"
+    value = float(value)
+    if metric_name in {
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+        "auroc",
+        "hit_at_1",
+        "hit_at_3",
+        "pairwise_accuracy",
+        "macro_pairwise_accuracy",
+    }:
+        return f"{value * 100:.2f}%"
+    return f"{value:.4f}"
 
-    with path.open("w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writeheader()
-        for run in runs:
-            row = {"row_type": "run", "seed": run["seed"]}
-            for path_parts, column in zip(metric_paths, metric_columns):
-                row[column] = _value_at_path(run, path_parts)
-            writer.writerow(row)
 
-        for statistic in ("mean", "std"):
-            row = {"row_type": statistic, "seed": ""}
-            for path_parts, column in zip(metric_paths, metric_columns):
-                row[column] = _value_at_path(aggregate, path_parts)[statistic]
-            writer.writerow(row)
+def _print_final_metrics(runs, aggregate, metric_paths):
+    sections = {}
+    for metric_path in metric_paths:
+        sections.setdefault(metric_path[0], []).append(metric_path)
+
+    seed_labels = [f"seed {run['seed']}" for run in runs]
+    metric_width = max(
+        len("Metric"),
+        *(len(" / ".join(part.replace("_", " ").title() for part in path[1:]))
+          for path in metric_paths),
+    )
+    seed_width = max(10, *(len(label) for label in seed_labels))
+    summary_width = 23
+
+    print(f"\nFinal evaluation metrics across {len(runs)} seed(s)")
+    for section, paths in sections.items():
+        print(f"\n{section.replace('_', ' ').title()}")
+        headings = ["Metric"] + seed_labels + ["Mean ± Std"]
+        widths = [metric_width] + [seed_width] * len(seed_labels) + [summary_width]
+        print(" | ".join(label.ljust(width) for label, width in zip(headings, widths)))
+        print("-+-".join("-" * width for width in widths))
+
+        for path in paths:
+            metric_label = " / ".join(
+                part.replace("_", " ").title() for part in path[1:]
+            )
+            metric_name = path[-1]
+            run_values = [
+                _format_metric(_value_at_path(run, path), metric_name)
+                for run in runs
+            ]
+            stats = _value_at_path(aggregate, path)
+            mean = _format_metric(stats["mean"], metric_name)
+            std = _format_metric(stats["std"], metric_name)
+            summary = mean if stats["std"] is None else f"{mean} ± {std}"
+            cells = [metric_label] + run_values + [summary]
+            print(" | ".join(value.ljust(width) for value, width in zip(cells, widths)))
 
 
 def _run_command(script_path, env):
@@ -156,14 +193,22 @@ def main():
         ),
     )
     parser.add_argument(
+        "--epochs",
+        type=int,
+        default=Config.EPOCHS,
+        help=f"Total epochs per seed (default: {Config.EPOCHS}).",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=None,
-        help="Output directory (must be new or empty; defaults to a timestamped run folder).",
+        help="Run directory (must be new or empty; defaults to a timestamped folder).",
     )
     args = parser.parse_args()
     if args.class_weight_power < 0:
         parser.error("--class-weight-power must be non-negative.")
+    if args.epochs < 1:
+        parser.error("--epochs must be at least 1.")
 
     output_dir = args.output_dir
     if output_dir is None:
@@ -206,6 +251,8 @@ def main():
                 "ZERO_SHOT_SPLIT_SEED": str(args.split_seed),
                 "NEGATIVE_SEED": str(seed + 10000),
                 "CLASS_WEIGHT_POWER": str(args.class_weight_power),
+                "TRAIN_EPOCHS": str(args.epochs),
+                "RESUME_ADDITIONAL_EPOCHS": "0",
                 "CLIP_DATASET_NAME": Config.DATASET_NAME,
                 "CLIP_RUN_OUTPUT_DIR": str(run_dir),
                 "CLIP_CHECKPOINT_PATH": str(run_dir / "models" / "best_model.pt"),
@@ -240,21 +287,7 @@ def main():
 
     metric_paths = METRICS[Config.DATASET_NAME]
     aggregate = _aggregate(run_results, metric_paths)
-    summary = {
-        "dataset": Config.DATASET_NAME,
-        "seeds": args.seeds,
-        "split_seed": args.split_seed,
-        "class_weight_power": args.class_weight_power,
-        "class_weight_max": Config.CLASS_WEIGHT_MAX,
-        "dataset_manifest": str(source_data_file),
-        "runs": run_results,
-        "aggregate": aggregate,
-    }
-    summary_path = output_dir / "aggregate_results.json"
-    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    _write_csv(output_dir / "aggregate_metrics.csv", run_results, aggregate, metric_paths)
-    print(f"\nAggregate JSON: {summary_path}")
-    print(f"Aggregate CSV:  {output_dir / 'aggregate_metrics.csv'}")
+    _print_final_metrics(run_results, aggregate, metric_paths)
 
 
 if __name__ == "__main__":
