@@ -142,7 +142,7 @@ class Config:
 
     # TRAINING
     BATCH_SIZE = int(os.getenv("TRAIN_BATCH_SIZE", "64"))
-    EPOCHS = int(os.getenv("TRAIN_EPOCHS", "5"))
+    EPOCHS = int(os.getenv("TRAIN_EPOCHS", "3"))
     RESUME_ADDITIONAL_EPOCHS = os.getenv("RESUME_ADDITIONAL_EPOCHS", "0") == "1"
     CHECKPOINT_INTVAL = 5
     # Adapt the image encoder to art while keeping CLIP's language space intact.

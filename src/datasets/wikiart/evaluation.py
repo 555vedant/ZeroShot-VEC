@@ -3,6 +3,7 @@ from tqdm import tqdm
 import random
 import json
 from PIL import Image
+from pathlib import Path
 
 from src.datasets.common import (
     format_emotion_prompt,

@@ -1,4 +1,6 @@
 import io
+import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -7,6 +9,7 @@ from unittest.mock import patch
 from src.evaluate_multiple_runs import (
     METRICS,
     _aggregate,
+    main,
     _print_final_metrics,
 )
 from src.train import _try_resume_training
@@ -14,6 +17,61 @@ from utils.config import Config
 
 
 class MultipleRunSummaryTests(unittest.TestCase):
+    def test_main_trains_every_seed_before_starting_evaluation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_file = root / "scores.csv"
+            source_file.write_text("emotion,score\n", encoding="utf-8")
+            output_dir = root / "runs"
+            commands = []
+
+            def record_command(script_path, env):
+                commands.append((Path(script_path).name, env["RUN_SEED"]))
+
+            def read_results(path):
+                if Path(path).name == "evaluation_results.json":
+                    return {
+                        "relative_ranking": {
+                            "macro_spearman": 0.6,
+                            "macro_pairwise_accuracy": 0.8,
+                            "pairwise_accuracy": 0.75,
+                        }
+                    }
+                raise AssertionError(f"Unexpected result file: {path}")
+
+            output = io.StringIO()
+            with (
+                patch.object(Config, "TRAINING_SEEDS", (42, 43)),
+                patch.object(Config, "DATASET_NAME", "feelingblue"),
+                patch.object(Config, "IS_KAGGLE", False),
+                patch.object(Config, "WORK_DIR", root),
+                patch.object(Config, "FEELINGBLUE_SCORE_FILE", source_file),
+                patch.object(Config, "FEELINGBLUE_IMAGE_DIR", root / "images"),
+                patch.object(Config, "SPLIT_SEED", 42),
+                patch.object(Config, "CLASS_WEIGHT_POWER", 0.5),
+                patch.object(Config, "CLASS_WEIGHT_MAX", 4.0),
+                patch.object(sys, "argv", [
+                    "evaluate_multiple_runs.py",
+                    "--output-dir",
+                    str(output_dir),
+                ]),
+                patch("src.evaluate_multiple_runs._run_command", side_effect=record_command),
+                patch("src.evaluate_multiple_runs._read_json", side_effect=read_results),
+                redirect_stdout(output),
+            ):
+                main()
+
+            self.assertEqual(
+                commands,
+                [
+                    ("train.py", "42"),
+                    ("train.py", "43"),
+                    ("evaluate.py", "42"),
+                    ("evaluate.py", "43"),
+                ],
+            )
+            self.assertIn("Final evaluation metrics across 2 seed(s)", output.getvalue())
+
     def test_prints_per_seed_metrics_and_aggregate_without_report_files(self):
         runs = [
             {

@@ -240,7 +240,7 @@ def main():
     if not source_data_file.is_file():
         raise FileNotFoundError(f"Dataset input file not found: {source_data_file}")
 
-    run_results = []
+    runs = []
     for seed in args.seeds:
         run_dir = output_dir / f"seed_{seed}"
         run_env = os.environ.copy()
@@ -264,8 +264,14 @@ def main():
         else:
             run_env["CLIP_DATA_FILE"] = str(source_data_file)
 
-        print(f"\n===== Training and evaluating seed {seed} =====", flush=True)
+        print(f"\n===== Training seed {seed} =====", flush=True)
         _run_command(PROJECT_ROOT / "src" / "train.py", run_env)
+
+        runs.append((seed, run_dir, run_env))
+
+    run_results = []
+    for seed, run_dir, run_env in runs:
+        print(f"\n===== Evaluating seed {seed} =====", flush=True)
         _run_command(PROJECT_ROOT / "src" / "evaluate.py", run_env)
 
         results_dir = run_dir / "results"
@@ -273,9 +279,7 @@ def main():
             "seed": seed,
             "validation": _read_json(results_dir / "evaluation_results.json"),
         }
-        if is_feelingblue:
-            run_results.append(run_result)
-        else:
+        if not is_feelingblue:
             _run_command(
                 PROJECT_ROOT / "src" / "zero-short-evaluation.py",
                 run_env,
@@ -283,7 +287,7 @@ def main():
             run_result["zero_shot"] = _read_json(
                 results_dir / "zero_shot_evaluation_results.json"
             )
-            run_results.append(run_result)
+        run_results.append(run_result)
 
     metric_paths = METRICS[Config.DATASET_NAME]
     aggregate = _aggregate(run_results, metric_paths)

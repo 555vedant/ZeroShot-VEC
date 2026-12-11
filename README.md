@@ -92,9 +92,10 @@ held-out emotions. The pair-matching threshold is selected to maximize F1 on
 seen validation data, then reused for zero-shot evaluation; the fixed `0.5`
 cutoff is not meaningful for temperature-scaled CLIP logits.
 
-The multi-run pipeline runs `src/evaluate.py` followed by
-`src/zero-short-evaluation.py` for ArtEmis, so the seen-validation threshold is
-available before zero-shot evaluation.
+The multi-run pipeline trains all configured seeds first, then evaluates each
+seed. For ArtEmis, it runs `src/evaluate.py` followed by
+`src/zero-short-evaluation.py` for each seed, so the seen-validation threshold
+is available before zero-shot evaluation.
 
 To train and evaluate with the configured seed count while keeping the data
 split fixed:
