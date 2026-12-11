@@ -10,13 +10,16 @@ import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from src.dataset import (
+from src.datasets.common import collate_fn
+from src.datasets.wikiart.dataset import (
     ArtDataset,
-    collate_fn,
     compute_zero_shot_emotion_split,
     compute_zero_shot_split_signature,
 )
-from src.feelingblue import FeelingBlueDataset, relative_ranking_loss
+from src.datasets.feelingblue.dataset import (
+    FeelingBlueDataset,
+    relative_ranking_loss,
+)
 from src.model import CLIPFineTuner
 from src.sampling import class_balanced_record_weights
 from utils.config import Config

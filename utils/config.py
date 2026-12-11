@@ -37,6 +37,18 @@ def resolve_local_wikiart_path() -> Path:
     return candidates[0].resolve()
 
 
+def _configured_training_seeds(value):
+    try:
+        seeds = tuple(int(item.strip()) for item in value.split(",") if item.strip())
+    except ValueError as error:
+        raise ValueError("TRAINING_SEEDS must be comma-separated integers.") from error
+    if not seeds:
+        return (42, 43, 44, 45, 46)
+    if len(seeds) != len(set(seeds)):
+        raise ValueError("TRAINING_SEEDS must not contain duplicates.")
+    return seeds
+
+
 class Config:
 
     # Select "artemis" or "feelingblue" for the shared training pipeline.
@@ -130,7 +142,7 @@ class Config:
 
     # TRAINING
     BATCH_SIZE = int(os.getenv("TRAIN_BATCH_SIZE", "64"))
-    EPOCHS = 15
+    EPOCHS = 5
     RESUME_ADDITIONAL_EPOCHS = True
     CHECKPOINT_INTVAL = 5
     # Adapt the image encoder to art while keeping CLIP's language space intact.
@@ -145,6 +157,9 @@ class Config:
     EVALUATION_RESULTS_FILE = OUTPUT_RESULTS_DIR / "evaluation_results.json"
     SPLIT_SEED = int(os.getenv("SPLIT_SEED", "42"))
     NEGATIVE_SEED = int(os.getenv("NEGATIVE_SEED", "123"))
+    TRAINING_SEEDS = _configured_training_seeds(
+        os.getenv("TRAINING_SEEDS", "42,43,44,45,46")
+    )
 
     TEMPERATURE = 0.07
     LOSS_TYPE = "multi_positive_contrastive"

@@ -11,7 +11,8 @@ from werkzeug.utils import secure_filename
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(PROJECT_ROOT))
 
-from src.dataset import format_emotion_prompt, normalize_emotion_text, resolve_image_path
+from src.datasets.common import format_emotion_prompt, normalize_emotion_text
+from src.datasets.wikiart.dataset import resolve_image_path
 from src.inference import SearchEngine
 from src.model import CLIPFineTuner
 from transformers import CLIPProcessor

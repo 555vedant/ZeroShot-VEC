@@ -4,12 +4,16 @@ from pathlib import Path
 import torch
 from tqdm import tqdm
 
+from src.datasets.common import get_processor
 from src.evaluation_utils import (
     make_data_loader,
     move_to_device,
     select_checkpoint,
 )
-from src.feelingblue import FeelingBlueDataset, relative_ranking_metrics
+from src.datasets.feelingblue.dataset import (
+    FeelingBlueDataset,
+    relative_ranking_metrics,
+)
 from src.model import CLIPFineTuner
 from utils.config import Config
 
@@ -22,6 +26,7 @@ def evaluate():
         )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    processor = get_processor()
     split_seed = int(getattr(Config, "SPLIT_SEED", 42))
     val_ratio = float(getattr(Config, "VAL_SPLIT", 0.2))
     dataset = FeelingBlueDataset(

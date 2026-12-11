@@ -14,6 +14,7 @@ from torch.utils.data import Dataset
 
 from utils.config import Config
 from utils.helpers import resolve_project_path
+from src.datasets.common import format_emotion_prompt
 
 
 class FeelingBlueDataset(Dataset):
@@ -150,12 +151,7 @@ class FeelingBlueDataset(Dataset):
                         missing_images.append((line_number, filename))
                         continue
 
-                templates = getattr(Config, "PROMPT_TEMPLATES", ())
-                prompt = (
-                    templates[0].format(emotion=emotion)
-                    if templates
-                    else f"a painting that evokes {emotion}"
-                )
+                prompt = format_emotion_prompt(emotion)
                 records.append(
                     {
                         "image": str(image_path),

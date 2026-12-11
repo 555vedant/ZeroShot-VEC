@@ -7,17 +7,17 @@ if __name__ == "__main__":
         f"CUDA available={__import__('torch').cuda.is_available()}",
         flush=True,
     )
-    from src.preprocess import preprocess
-    from src.train import train
-    from src.evaluate import evaluate
+    if Config.DATASET_NAME == "artemis" and not Config.DATA_FILE.exists():
+        from src.preprocess import preprocess
 
-    print("Startup: imports complete.", flush=True)
-    if not Config.DATA_FILE.exists():
         print("Startup: dataset manifest missing; preprocessing...", flush=True)
         preprocess()
-    else:
-        print(f"Startup: using dataset manifest {Config.DATA_FILE}", flush=True)
-    print("Startup: entering training...", flush=True)
-    train()
-    print("Training finished; entering evaluation...", flush=True)
-    evaluate()
+
+    from src.evaluate_multiple_runs import main as run_experiments
+
+    print(
+        f"Startup: running training seeds {Config.TRAINING_SEEDS} "
+        f"for dataset '{Config.DATASET_NAME}'.",
+        flush=True,
+    )
+    run_experiments()

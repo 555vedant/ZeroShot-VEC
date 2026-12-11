@@ -6,12 +6,13 @@ from pathlib import Path
 import torch
 from PIL import Image
 
-from src.evaluate_multiple_runs import _aggregate_feelingblue
-from src.feelingblue import (
+from src.evaluate_multiple_runs import METRICS, _aggregate, _parse_seeds
+from src.datasets.feelingblue.dataset import (
     FeelingBlueDataset,
     relative_ranking_loss,
     relative_ranking_metrics,
 )
+from utils.config import _configured_training_seeds
 
 
 class FeelingBluePipelineTests(unittest.TestCase):
@@ -133,11 +134,37 @@ class FeelingBluePipelineTests(unittest.TestCase):
             },
         ]
 
-        aggregate = _aggregate_feelingblue(runs)
+        aggregate = _aggregate(runs, METRICS["feelingblue"])
         summary = aggregate["validation"]["relative_ranking"]
 
         self.assertAlmostEqual(summary["macro_spearman"]["mean"], 0.6)
         self.assertAlmostEqual(summary["macro_spearman"]["std"], 0.2828427124)
+
+    def test_seed_configuration_defaults_to_five_and_accepts_overrides(self):
+        self.assertEqual(
+            _configured_training_seeds(""),
+            (42, 43, 44, 45, 46),
+        )
+        self.assertEqual(_configured_training_seeds("42"), (42,))
+        self.assertEqual(_configured_training_seeds("3,7"), (3, 7))
+        self.assertEqual(_parse_seeds("9"), [9])
+
+    def test_single_run_aggregation_has_no_claimed_standard_deviation(self):
+        run = {
+            "validation": {
+                "relative_ranking": {
+                    "macro_spearman": 0.7,
+                    "macro_pairwise_accuracy": 0.8,
+                    "pairwise_accuracy": 0.9,
+                }
+            }
+        }
+
+        aggregate = _aggregate([run], METRICS["feelingblue"])
+
+        summary = aggregate["validation"]["relative_ranking"]
+        self.assertEqual(summary["macro_spearman"]["mean"], 0.7)
+        self.assertIsNone(summary["macro_spearman"]["std"])
 
 
 if __name__ == "__main__":

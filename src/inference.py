@@ -2,11 +2,11 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 from pathlib import Path
-from transformers import CLIPProcessor
 from torch.utils.data import DataLoader, Dataset
 
 from src.model import CLIPFineTuner
-from src.dataset import format_emotion_prompts, resolve_image_path
+from src.datasets.common import format_emotion_prompts, get_processor
+from src.datasets.wikiart.dataset import resolve_image_path
 from utils.helpers import load_json, resolve_project_path as _to_abs
 from utils.config import Config
 
@@ -43,7 +43,7 @@ class SearchEngine:
         self.model.load_checkpoint_state_dict(state)
         self.model.eval()
 
-        self.processor = CLIPProcessor.from_pretrained(Config.MODEL_NAME, use_fast=True)
+        self.processor = get_processor()
 
         self.image_dir = Path(image_dir) if image_dir else None
         if self.image_dir is not None:

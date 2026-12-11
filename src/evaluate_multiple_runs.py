@@ -6,6 +6,7 @@ import os
 import statistics
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -15,14 +16,29 @@ from utils.config import Config
 
 
 METRICS = {
-    "validation": {
-        "pair_matching": ("accuracy", "precision", "recall", "f1", "auroc"),
-        "ranking": ("hit_at_1", "hit_at_3", "mrr"),
-    },
-    "zero_shot": {
-        "pair_matching": ("accuracy", "precision", "recall", "f1", "auroc"),
-        "ranking": ("hit_at_1", "hit_at_3", "mrr"),
-    },
+    "artemis": (
+        ("validation", "pair_matching", "accuracy"),
+        ("validation", "pair_matching", "precision"),
+        ("validation", "pair_matching", "recall"),
+        ("validation", "pair_matching", "f1"),
+        ("validation", "pair_matching", "auroc"),
+        ("validation", "ranking", "hit_at_1"),
+        ("validation", "ranking", "hit_at_3"),
+        ("validation", "ranking", "mrr"),
+        ("zero_shot", "pair_matching", "accuracy"),
+        ("zero_shot", "pair_matching", "precision"),
+        ("zero_shot", "pair_matching", "recall"),
+        ("zero_shot", "pair_matching", "f1"),
+        ("zero_shot", "pair_matching", "auroc"),
+        ("zero_shot", "ranking", "hit_at_1"),
+        ("zero_shot", "ranking", "hit_at_3"),
+        ("zero_shot", "ranking", "mrr"),
+    ),
+    "feelingblue": (
+        ("validation", "relative_ranking", "macro_spearman"),
+        ("validation", "relative_ranking", "macro_pairwise_accuracy"),
+        ("validation", "relative_ranking", "pairwise_accuracy"),
+    ),
 }
 
 
@@ -32,8 +48,8 @@ def _parse_seeds(value):
     except ValueError as exc:
         raise argparse.ArgumentTypeError("Seeds must be comma-separated integers.") from exc
 
-    if len(seeds) < 2:
-        raise argparse.ArgumentTypeError("Provide at least two distinct seeds.")
+    if not seeds:
+        raise argparse.ArgumentTypeError("Provide at least one seed.")
     if len(seeds) != len(set(seeds)):
         raise argparse.ArgumentTypeError("Seeds must be unique.")
     return seeds
@@ -44,59 +60,43 @@ def _read_json(path):
         return json.load(file)
 
 
-def _aggregate(runs):
+def _value_at_path(record, path):
+    for key in path:
+        record = record[key]
+    return record
+
+
+def _set_at_path(record, path, value):
+    for key in path[:-1]:
+        record = record.setdefault(key, {})
+    record[path[-1]] = value
+
+
+def _aggregate(runs, metric_paths):
     aggregate = {}
-    for evaluation_name, sections in METRICS.items():
-        aggregate[evaluation_name] = {}
-        for section_name, metric_names in sections.items():
-            aggregate[evaluation_name][section_name] = {}
-            for metric_name in metric_names:
-                values = [
-                    float(run[evaluation_name][section_name][metric_name])
-                    for run in runs
-                ]
-                if not all(math.isfinite(value) for value in values):
-                    raise ValueError(
-                        f"Non-finite {evaluation_name}.{section_name}.{metric_name} "
-                        "found in run results."
-                    )
-                aggregate[evaluation_name][section_name][metric_name] = {
-                    "mean": statistics.mean(values),
-                    "std": statistics.stdev(values),
-                }
-    return aggregate
-
-
-def _aggregate_feelingblue(runs):
-    metric_names = (
-        "macro_spearman",
-        "macro_pairwise_accuracy",
-        "pairwise_accuracy",
-    )
-    aggregate = {"validation": {"relative_ranking": {}}}
-    for metric_name in metric_names:
-        values = [
-            run["validation"]["relative_ranking"][metric_name]
-            for run in runs
-        ]
-        if any(value is None or not math.isfinite(float(value)) for value in values):
+    for path in metric_paths:
+        raw_values = [_value_at_path(run, path) for run in runs]
+        if any(
+            value is None or not math.isfinite(float(value))
+            for value in raw_values
+        ):
             raise ValueError(
-                f"Non-finite validation.relative_ranking.{metric_name} found."
+                f"Non-finite {'.'.join(path)} found in run results."
             )
-        aggregate["validation"]["relative_ranking"][metric_name] = {
-            "mean": statistics.mean(values),
-            "std": statistics.stdev(values),
-        }
+        values = [float(value) for value in raw_values]
+        _set_at_path(
+            aggregate,
+            path,
+            {
+                "mean": statistics.mean(values),
+                "std": statistics.stdev(values) if len(values) > 1 else None,
+            },
+        )
     return aggregate
 
 
-def _write_csv(path, runs, aggregate):
-    metric_columns = [
-        f"{evaluation}.{section}.{metric}"
-        for evaluation, sections in METRICS.items()
-        for section, metrics in sections.items()
-        for metric in metrics
-    ]
+def _write_csv(path, runs, aggregate, metric_paths):
+    metric_columns = [".".join(metric_path) for metric_path in metric_paths]
     columns = ["row_type", "seed"] + metric_columns
 
     with path.open("w", newline="", encoding="utf-8") as file:
@@ -104,48 +104,14 @@ def _write_csv(path, runs, aggregate):
         writer.writeheader()
         for run in runs:
             row = {"row_type": "run", "seed": run["seed"]}
-            for evaluation, sections in METRICS.items():
-                for section, metrics in sections.items():
-                    for metric in metrics:
-                        key = f"{evaluation}.{section}.{metric}"
-                        row[key] = run[evaluation][section][metric]
+            for path_parts, column in zip(metric_paths, metric_columns):
+                row[column] = _value_at_path(run, path_parts)
             writer.writerow(row)
 
         for statistic in ("mean", "std"):
             row = {"row_type": statistic, "seed": ""}
-            for evaluation, sections in METRICS.items():
-                for section, metrics in sections.items():
-                    for metric in metrics:
-                        key = f"{evaluation}.{section}.{metric}"
-                        row[key] = aggregate[evaluation][section][metric][statistic]
-            writer.writerow(row)
-
-
-def _write_feelingblue_csv(path, runs, aggregate):
-    metric_names = (
-        "macro_spearman",
-        "macro_pairwise_accuracy",
-        "pairwise_accuracy",
-    )
-    fields = ["row_type", "seed"] + list(metric_names)
-    with path.open("w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=fields)
-        writer.writeheader()
-        for run in runs:
-            row = {
-                "row_type": "run",
-                "seed": run["seed"],
-                **run["validation"]["relative_ranking"],
-            }
-            writer.writerow({key: row.get(key, "") for key in fields})
-        for statistic in ("mean", "std"):
-            row = {"row_type": statistic, "seed": ""}
-            row.update(
-                {
-                    name: aggregate["validation"]["relative_ranking"][name][statistic]
-                    for name in metric_names
-                }
-            )
+            for path_parts, column in zip(metric_paths, metric_columns):
+                row[column] = _value_at_path(aggregate, path_parts)[statistic]
             writer.writerow(row)
 
 
@@ -168,13 +134,16 @@ def main():
     parser.add_argument(
         "--seeds",
         type=_parse_seeds,
-        default=_parse_seeds("42,43,44,45,46"),
-        help="Comma-separated training seeds (default: 42,43,44,45,46).",
+        default=Config.TRAINING_SEEDS,
+        help=(
+            "Comma-separated training seeds; defaults to Config.TRAINING_SEEDS "
+            "(42,43,44,45,46 by default)."
+        ),
     )
     parser.add_argument(
         "--split-seed",
         type=int,
-        default=42,
+        default=Config.SPLIT_SEED,
         help="Fixed dataset split seed shared by every run (default: 42).",
     )
     parser.add_argument(
@@ -189,7 +158,16 @@ def main():
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=(
+        default=None,
+        help="Output directory (must be new or empty; defaults to a timestamped run folder).",
+    )
+    args = parser.parse_args()
+    if args.class_weight_power < 0:
+        parser.error("--class-weight-power must be non-negative.")
+
+    output_dir = args.output_dir
+    if output_dir is None:
+        output_root = (
             Config.WORK_DIR / f"{Config.DATASET_NAME}_multi_run_results"
             if Config.IS_KAGGLE
             else PROJECT_ROOT
@@ -199,14 +177,8 @@ def main():
                 if Config.DATASET_NAME == "feelingblue"
                 else "multi_run_results"
             )
-        ),
-        help="New or empty directory for per-run checkpoints and summaries.",
-    )
-    args = parser.parse_args()
-    if args.class_weight_power < 0:
-        parser.error("--class-weight-power must be non-negative.")
-
-    output_dir = args.output_dir
+        )
+        output_dir = output_root / datetime.now().strftime("%Y%m%d_%H%M%S")
     if not output_dir.is_absolute():
         output_dir = (PROJECT_ROOT / output_dir).resolve()
     if output_dir.exists() and any(output_dir.iterdir()):
@@ -257,17 +229,17 @@ def main():
         if is_feelingblue:
             run_results.append(run_result)
         else:
-            _run_command(PROJECT_ROOT / "src" / "zero-short-evaluation.py", run_env)
+            _run_command(
+                PROJECT_ROOT / "src" / "zero-short-evaluation.py",
+                run_env,
+            )
             run_result["zero_shot"] = _read_json(
                 results_dir / "zero_shot_evaluation_results.json"
             )
             run_results.append(run_result)
 
-    aggregate = (
-        _aggregate_feelingblue(run_results)
-        if is_feelingblue
-        else _aggregate(run_results)
-    )
+    metric_paths = METRICS[Config.DATASET_NAME]
+    aggregate = _aggregate(run_results, metric_paths)
     summary = {
         "dataset": Config.DATASET_NAME,
         "seeds": args.seeds,
@@ -280,12 +252,7 @@ def main():
     }
     summary_path = output_dir / "aggregate_results.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    if is_feelingblue:
-        _write_feelingblue_csv(
-            output_dir / "aggregate_metrics.csv", run_results, aggregate
-        )
-    else:
-        _write_csv(output_dir / "aggregate_metrics.csv", run_results, aggregate)
+    _write_csv(output_dir / "aggregate_metrics.csv", run_results, aggregate, metric_paths)
     print(f"\nAggregate JSON: {summary_path}")
     print(f"Aggregate CSV:  {output_dir / 'aggregate_metrics.csv'}")
 

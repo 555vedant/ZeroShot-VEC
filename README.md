@@ -92,26 +92,32 @@ held-out emotions. The pair-matching threshold is selected to maximize F1 on
 seen validation data, then reused for zero-shot evaluation; the fixed `0.5`
 cutoff is not meaningful for temperature-scaled CLIP logits.
 
-Run `src/evaluate.py` before `src/zero-short-evaluation.py` so the seen-
-validation threshold is available; zero-shot evaluation fails explicitly when
-that calibration is missing rather than reporting a misleading 50% accuracy.
+The multi-run pipeline runs `src/evaluate.py` followed by
+`src/zero-short-evaluation.py` for ArtEmis, so the seen-validation threshold is
+available before zero-shot evaluation.
 
-To train and evaluate five independent seeds while keeping the data split fixed:
+To train and evaluate with the configured seed count while keeping the data
+split fixed:
 
 ```bash
 python src/evaluate_multiple_runs.py
 ```
 
-The script runs training, seen-validation evaluation, and strict zero-shot
-evaluation for each seed. It stores checkpoints and per-run results under
-`data/multi_run_results/`, then writes aggregate mean and standard deviation
-to `aggregate_results.json` and `aggregate_metrics.csv`. Choose a new or empty
-output directory with `--output-dir` for each experiment; change the seeds or
-split with `--seeds` and `--split-seed`. By default, training samples less
-frequent emotion records more often (`--class-weight-power 0.5`); use
-`--class-weight-power 0` to run the ordinary shuffled-sampling comparison.
+By default, the pipeline uses five seeds: `(42, 43, 44, 45, 46)`. Change
+`TRAINING_SEEDS` in `utils/config.py` (or set the environment variable before
+importing project modules) to configure the runs; set it to `"42"` for one run.
+Multiple seeds repeat training from pretrained CLIP weights while keeping the
+split fixed, then summarize mean and standard deviation. Choose a new or empty
+output directory with `--output-dir`. By default, results go into a timestamped
+folder under the dataset's `*_multi_run_results` directory. Training samples
+less frequent emotion records more often (`--class-weight-power 0.5`); use
+`--class-weight-power 0` for ordinary shuffled sampling.
 
-### FeelingBlue dataset mode
+### Dataset-specific modules
+
+Dataset-specific loaders and evaluators are grouped under
+`src/datasets/wikiart/` and `src/datasets/feelingblue/`. Shared training,
+model, image/text processing, and evaluation helpers remain in `src/`.
 
 The same model and training loop can use FeelingBlue's derived relative-score
 CSV. Set `Config.DATASET_NAME` to `"feelingblue"` in `utils/config.py`, then set
@@ -142,16 +148,15 @@ Images are split before training to prevent an image appearing in both train
 and validation. FeelingBlue does not run the ArtEmis held-out-emotion
 zero-shot evaluation because its score task uses the emotions during training.
 
-Run the same multi-run entry point:
+Run the same configured training entry point:
 
 ```bash
 python src/evaluate_multiple_runs.py
 ```
 
-It trains each seed and evaluates FeelingBlue ranking metrics, writing outputs
-under `/kaggle/working/feelingblue_multi_run_results/` on Kaggle (or
-`data/feelingblue_multi_run_results/` locally) by default. Change
-`Config.DATASET_NAME` back to `"artemis"` to use the WikiArt–ArtEmis pipeline.
+It trains each configured seed and evaluates FeelingBlue ranking metrics.
+Change `Config.DATASET_NAME` back to `"artemis"` to use the WikiArt–ArtEmis
+pipeline.
 
 ---
 

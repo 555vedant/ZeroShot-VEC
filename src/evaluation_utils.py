@@ -11,7 +11,7 @@ def move_to_device(batch, device, non_blocking):
 
 
 def make_data_loader(dataset, batch_size):
-    from src.dataset import collate_fn
+    from src.datasets.common import collate_fn
 
     num_workers = int(getattr(Config, "NUM_WORKERS", 2))
     pin_memory = bool(getattr(Config, "PIN_MEMORY", True)) and torch.cuda.is_available()
@@ -61,8 +61,10 @@ def select_checkpoint(expected_signature):
 
 
 def ranking_metrics(model, dataset, candidate_emotions, device):
-    from src.dataset import format_emotion_prompts, processor, resolve_image_path
+    from src.datasets.common import format_emotion_prompts, get_processor
+    from src.datasets.wikiart.dataset import resolve_image_path
 
+    processor = get_processor()
     if len(dataset.image_to_emotions) == 0 or len(candidate_emotions) == 0:
         return {"hit_at_1": 0.0, "hit_at_3": 0.0, "mrr": 0.0, "images": 0}
 
