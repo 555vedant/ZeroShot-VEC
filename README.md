@@ -129,7 +129,11 @@ The script selects the latest evaluated run automatically and saves figures in
 its `figures/` subdirectory. To select a specific run, pass
 `--run-dir /path/to/multi_run_folder`. ArtEmis produces separate classification
 and ranking figures; dots show individual seeds and diamonds/error bars show
-the mean and sample standard deviation.
+the mean and sample standard deviation. If zero-shot result files are missing,
+the available validation results are still plotted and the missing coverage
+is reported; the script never fills in or estimates missing scores. The plotter
+requires validation result files for each configured seed and prints the exact
+seed IDs included in the figures.
 
 ### Dataset-specific modules
 

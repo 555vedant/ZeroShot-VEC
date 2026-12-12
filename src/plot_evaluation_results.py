@@ -39,6 +39,20 @@ def _read_json(path):
         return json.load(file)
 
 
+def _parse_seeds(value):
+    try:
+        seeds = [int(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "Seeds must be comma-separated integers."
+        ) from error
+    if not seeds:
+        raise argparse.ArgumentTypeError("Provide at least one seed.")
+    if len(seeds) != len(set(seeds)):
+        raise argparse.ArgumentTypeError("Seeds must be unique.")
+    return seeds
+
+
 def _result_paths(run_dir, dataset):
     for seed_dir in sorted(run_dir.glob("seed_*")):
         if not seed_dir.is_dir():
@@ -53,29 +67,63 @@ def _result_paths(run_dir, dataset):
         zero_shot_path = results_dir / "zero_shot_evaluation_results.json"
         if not validation_path.is_file():
             continue
-        if dataset == "artemis" and not zero_shot_path.is_file():
-            print(f"Skipping incomplete seed {seed}: zero-shot results not found.")
-            continue
-        yield seed, validation_path, zero_shot_path
+        yield (
+            seed,
+            validation_path,
+            zero_shot_path if dataset == "artemis" and zero_shot_path.is_file() else None,
+        )
 
 
-def _load_runs(run_dir, dataset):
+def _load_runs(run_dir, dataset, expected_seeds=None):
     runs = []
     for seed, validation_path, zero_shot_path in _result_paths(run_dir, dataset):
         run = {"seed": seed, "validation": _read_json(validation_path)}
-        if dataset == "artemis":
+        if dataset == "artemis" and zero_shot_path is not None:
             run["zero_shot"] = _read_json(zero_shot_path)
+        elif dataset == "artemis":
+            run["zero_shot"] = None
+            print(
+                f"Seed {seed}: zero-shot results missing; plotting its "
+                "available validation metrics only."
+            )
         runs.append(run)
     if not runs:
         raise FileNotFoundError(
             f"No complete evaluation results found in {run_dir}. "
             "Run evaluate_multiple_runs.py first."
         )
+    if expected_seeds is not None:
+        missing_seeds = sorted(set(expected_seeds) - {run["seed"] for run in runs})
+        if missing_seeds:
+            raise FileNotFoundError(
+                "Missing validation evaluation results for expected seed(s): "
+                + ", ".join(str(seed) for seed in missing_seeds)
+                + f". Checked {run_dir}/seed_<id>/results/evaluation_results.json."
+            )
+    runs.sort(key=lambda run: run["seed"])
     return runs
 
 
-def _has_results(run_dir, dataset):
-    return next(_result_paths(run_dir, dataset), None) is not None
+def _metric_summary(runs, split, path):
+    values = [
+        _metric_value(run[split], path)
+        for run in runs
+        if run.get(split) is not None
+    ]
+    if not values:
+        return {"values": [], "mean": None, "std": None}
+    return {
+        "values": values,
+        "mean": statistics.mean(values),
+        "std": statistics.stdev(values) if len(values) > 1 else 0.0,
+    }
+
+
+def _has_results(run_dir, dataset, expected_seeds=None):
+    found_seeds = {seed for seed, _, _ in _result_paths(run_dir, dataset)}
+    if expected_seeds is not None:
+        return set(expected_seeds).issubset(found_seeds)
+    return bool(found_seeds)
 
 
 def _default_run_root():
@@ -89,17 +137,18 @@ def _default_run_root():
     return PROJECT_ROOT / "data" / folder
 
 
-def _find_latest_run(run_root, dataset):
+def _find_latest_run(run_root, dataset, expected_seeds=None):
     candidates = sorted(
         (path for path in run_root.iterdir() if path.is_dir()),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     ) if run_root.is_dir() else []
     for candidate in candidates:
-        if _has_results(candidate, dataset):
+        if _has_results(candidate, dataset, expected_seeds):
             return candidate
     raise FileNotFoundError(
-        f"No evaluated multi-run folders found under {run_root}. "
+        f"No multi-run folder under {run_root} contains validation results for "
+        f"all requested seeds {list(expected_seeds or [])}. "
         "Pass the correct folder with --run-dir."
     )
 
@@ -115,14 +164,26 @@ def _metric_value(record, path):
 
 def _plot_artemis_metrics(runs, metrics, output_dir, filename, title):
     figure, axis = plt.subplots(figsize=(8.2, 4.8))
-    splits = ("validation", "zero_shot")
-    group_offsets = {"validation": -0.16, "zero_shot": 0.16}
+    splits = tuple(
+        split for split in ("validation", "zero_shot")
+        if any(run.get(split) is not None for run in runs)
+    )
+    group_offsets = (
+        {splits[0]: 0.0}
+        if len(splits) == 1
+        else {"validation": -0.16, "zero_shot": 0.16}
+    )
+    summaries = {
+        split: [_metric_summary(runs, split, path) for _, path in metrics]
+        for split in splits
+    }
 
     for metric_index, (label, path) in enumerate(metrics):
         for split in splits:
-            values = [_metric_value(run[split], path) * 100 for run in runs]
-            mean = statistics.mean(values)
-            std = statistics.stdev(values) if len(values) > 1 else 0.0
+            summary = summaries[split][metric_index]
+            values = [value * 100 for value in summary["values"]]
+            mean = summary["mean"] * 100
+            std = summary["std"] * 100
             jitter_width = min(0.055, 0.24 / max(len(values), 1))
             for run_index, value in enumerate(values):
                 jitter = (run_index - (len(values) - 1) / 2) * jitter_width
@@ -156,19 +217,42 @@ def _plot_artemis_metrics(runs, metrics, output_dir, filename, title):
     axis.grid(axis="y", color="#D9DEE7", linewidth=0.8)
     axis.set_axisbelow(True)
     axis.spines[["top", "right"]].set_visible(False)
-    legend = [
-        Line2D([0], [0], marker="o", linestyle="", color=COLORS["validation"],
-               label="Validation (seen emotions)"),
-        Line2D([0], [0], marker="o", linestyle="", color=COLORS["zero_shot"],
-               label="Zero-shot (held-out emotions)"),
-        Line2D([0], [0], marker="D", linestyle="", color="#333333",
-               label="Mean ± 1 SD; dots are individual seeds"),
-    ]
+    legend = []
+    split_labels = {
+        "validation": "Validation (seen emotions)",
+        "zero_shot": "Zero-shot (held-out emotions)",
+    }
+    for split in splits:
+        legend.append(
+            Line2D(
+                [0],
+                [0],
+                marker="o",
+                linestyle="",
+                color=COLORS[split],
+                label=split_labels[split],
+            )
+        )
+    legend.append(
+        Line2D(
+            [0],
+            [0],
+            marker="D",
+            linestyle="",
+            color="#333333",
+            label="Mean ± 1 SD; dots are individual seeds",
+        )
+    )
     axis.legend(handles=legend, frameon=False, loc="lower right", fontsize=9)
+    split_counts = ", ".join(
+        f"{split.replace('_', ' ')} n="
+        f"{sum(run.get(split) is not None for run in runs)}"
+        for split in splits
+    )
     figure.text(
         0.01,
         0.01,
-        f"Independent runs: n={len(runs)}. Error bars show sample standard deviation.",
+        f"{split_counts}. Error bars show sample standard deviation.",
         color="#596273",
         fontsize=8,
     )
@@ -179,13 +263,15 @@ def _plot_artemis_metrics(runs, metrics, output_dir, filename, title):
 
 def _plot_feelingblue_metrics(runs, output_dir):
     figure, axis = plt.subplots(figsize=(7.5, 4.8))
+    summaries = [
+        _metric_summary(runs, "validation", path)
+        for _, path in FEELINGBLUE_METRICS
+    ]
     for metric_index, (label, path) in enumerate(FEELINGBLUE_METRICS):
-        values = [
-            _metric_value(run["validation"], path)
-            for run in runs
-        ]
-        mean = statistics.mean(values)
-        std = statistics.stdev(values) if len(values) > 1 else 0.0
+        summary = summaries[metric_index]
+        values = summary["values"]
+        mean = summary["mean"]
+        std = summary["std"]
         jitter_width = min(0.07, 0.28 / max(len(values), 1))
         for run_index, value in enumerate(values):
             jitter = (run_index - (len(values) - 1) / 2) * jitter_width
@@ -214,9 +300,9 @@ def _plot_feelingblue_metrics(runs, output_dir):
     axis.set_xticks(range(len(FEELINGBLUE_METRICS)))
     axis.set_xticklabels([label for label, _ in FEELINGBLUE_METRICS])
     values = [
-        _metric_value(run["validation"], path)
-        for run in runs
-        for _, path in FEELINGBLUE_METRICS
+        value
+        for summary in summaries
+        for value in summary["values"]
     ]
     low, high = min(values), max(values)
     padding = max((high - low) * 0.2, 0.05)
@@ -259,6 +345,12 @@ def main():
         description="Create paper-ready plots from multi-seed evaluation results."
     )
     parser.add_argument(
+        "--seeds",
+        type=_parse_seeds,
+        default=list(Config.TRAINING_SEEDS),
+        help="Expected seed IDs (comma-separated; defaults to Config.TRAINING_SEEDS).",
+    )
+    parser.add_argument(
         "--run-dir",
         type=Path,
         default=None,
@@ -272,10 +364,16 @@ def main():
     )
     args = parser.parse_args()
 
-    run_dir = args.run_dir or _find_latest_run(_default_run_root(), Config.DATASET_NAME)
+    run_dir = args.run_dir or _find_latest_run(
+        _default_run_root(),
+        Config.DATASET_NAME,
+        expected_seeds=args.seeds,
+    )
     if not run_dir.is_dir():
         raise NotADirectoryError(f"Run directory does not exist: {run_dir}")
-    runs = _load_runs(run_dir, Config.DATASET_NAME)
+    requested_seeds = set(args.seeds)
+    runs = _load_runs(run_dir, Config.DATASET_NAME, expected_seeds=args.seeds)
+    runs = [run for run in runs if run["seed"] in requested_seeds]
     output_dir = args.output_dir or run_dir / "figures"
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -295,6 +393,12 @@ def main():
     )
 
     if Config.DATASET_NAME == "artemis":
+        zero_shot_count = sum(run.get("zero_shot") is not None for run in runs)
+        if zero_shot_count < len(runs):
+            print(
+                f"Zero-shot results are available for {zero_shot_count} of "
+                f"{len(runs)} plotted seed(s); missing results are not inferred."
+            )
         _plot_artemis_metrics(
             runs,
             ARTEMIS_CLASSIFICATION_METRICS,
@@ -314,7 +418,17 @@ def main():
     else:
         raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
 
-    print(f"Used {len(runs)} completed seed run(s) from: {run_dir}")
+    print(
+        "Combined validation results from seeds: "
+        + ", ".join(str(run["seed"]) for run in runs)
+    )
+    if Config.DATASET_NAME == "artemis":
+        print(
+            "Combined zero-shot results from seeds: "
+            + ", ".join(
+                str(run["seed"]) for run in runs if run.get("zero_shot") is not None
+            )
+        )
     print(f"Figures saved to: {output_dir}")
 
 
