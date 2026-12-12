@@ -5,3 +5,4 @@ pandas
 pillow
 tqdm
 kagglehub
+matplotlib

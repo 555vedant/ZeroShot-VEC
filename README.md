@@ -118,6 +118,19 @@ timestamped folder under the dataset's `*_multi_run_results` directory; use
 frequent emotion records more often (`--class-weight-power 0.5`); use
 `--class-weight-power 0` for ordinary shuffled sampling.
 
+To generate paper-ready PNG and vector PDF figures from a completed multi-seed
+run, use:
+
+```bash
+python src/plot_evaluation_results.py
+```
+
+The script selects the latest evaluated run automatically and saves figures in
+its `figures/` subdirectory. To select a specific run, pass
+`--run-dir /path/to/multi_run_folder`. ArtEmis produces separate classification
+and ranking figures; dots show individual seeds and diamonds/error bars show
+the mean and sample standard deviation.
+
 ### Dataset-specific modules
 
 Dataset-specific loaders and evaluators are grouped under
