@@ -68,10 +68,12 @@ def ranking_metrics(model, dataset, candidate_emotions, device):
     if len(dataset.image_to_emotions) == 0 or len(candidate_emotions) == 0:
         return {"hit_at_1": 0.0, "hit_at_3": 0.0, "mrr": 0.0, "images": 0}
 
-    candidate_prompts = [
-        prompt
+    prompt_groups = [
+        format_emotion_prompts(emotion)
         for emotion in candidate_emotions
-        for prompt in format_emotion_prompts(emotion)
+    ]
+    candidate_prompts = [
+        prompt for prompts in prompt_groups for prompt in prompts
     ]
     text_inputs = processor(
         text=candidate_prompts,
@@ -87,11 +89,13 @@ def ranking_metrics(model, dataset, candidate_emotions, device):
             input_ids=text_inputs["input_ids"],
             attention_mask=text_inputs["attention_mask"],
         )
-        text_embeds = prompt_embeds.view(
-            len(candidate_emotions),
-            -1,
-            prompt_embeds.shape[-1],
-        ).mean(dim=1)
+        text_embeds = []
+        offset = 0
+        for prompts in prompt_groups:
+            next_offset = offset + len(prompts)
+            text_embeds.append(prompt_embeds[offset:next_offset].mean(dim=0))
+            offset = next_offset
+        text_embeds = torch.stack(text_embeds)
         text_embeds = torch.nn.functional.normalize(text_embeds, dim=-1)
 
     hit_at_1 = 0
