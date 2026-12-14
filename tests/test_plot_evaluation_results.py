@@ -64,6 +64,22 @@ class PlotEvaluationResultsTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertIsNone(runs[0]["zero_shot"])
 
+    def test_loads_every_seed_with_validation_results_by_default(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            run_dir = Path(temp_dir)
+            for seed in (42, 43, 46):
+                results_dir = run_dir / f"seed_{seed}" / "results"
+                results_dir.mkdir(parents=True)
+                (results_dir / "evaluation_results.json").write_text(
+                    json.dumps({"pair_matching": {"f1": seed / 100}}),
+                    encoding="utf-8",
+                )
+            (run_dir / "seed_44").mkdir()
+
+            runs = _load_runs(run_dir, "artemis")
+
+        self.assertEqual([run["seed"] for run in runs], [42, 43, 46])
+
     def test_aggregates_metrics_across_all_five_seeds(self):
         runs = [
             {

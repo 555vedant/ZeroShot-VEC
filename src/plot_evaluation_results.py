@@ -146,9 +146,14 @@ def _find_latest_run(run_root, dataset, expected_seeds=None):
     for candidate in candidates:
         if _has_results(candidate, dataset, expected_seeds):
             return candidate
+    seed_requirement = (
+        f" for all requested seeds {list(expected_seeds)}"
+        if expected_seeds is not None
+        else ""
+    )
     raise FileNotFoundError(
-        f"No multi-run folder under {run_root} contains validation results for "
-        f"all requested seeds {list(expected_seeds or [])}. "
+        f"No multi-run folder under {run_root} contains validation results"
+        f"{seed_requirement}. "
         "Pass the correct folder with --run-dir."
     )
 
@@ -347,8 +352,11 @@ def main():
     parser.add_argument(
         "--seeds",
         type=_parse_seeds,
-        default=list(Config.TRAINING_SEEDS),
-        help="Expected seed IDs (comma-separated; defaults to Config.TRAINING_SEEDS).",
+        default=None,
+        help=(
+            "Optional comma-separated seed IDs to plot. By default, plot every "
+            "seed with validation results in the selected run folder."
+        ),
     )
     parser.add_argument(
         "--run-dir",
@@ -371,9 +379,10 @@ def main():
     )
     if not run_dir.is_dir():
         raise NotADirectoryError(f"Run directory does not exist: {run_dir}")
-    requested_seeds = set(args.seeds)
+    requested_seeds = set(args.seeds) if args.seeds is not None else None
     runs = _load_runs(run_dir, Config.DATASET_NAME, expected_seeds=args.seeds)
-    runs = [run for run in runs if run["seed"] in requested_seeds]
+    if requested_seeds is not None:
+        runs = [run for run in runs if run["seed"] in requested_seeds]
     output_dir = args.output_dir or run_dir / "figures"
     output_dir.mkdir(parents=True, exist_ok=True)
 

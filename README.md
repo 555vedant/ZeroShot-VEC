@@ -132,8 +132,10 @@ and ranking figures; dots show individual seeds and diamonds/error bars show
 the mean and sample standard deviation. If zero-shot result files are missing,
 the available validation results are still plotted and the missing coverage
 is reported; the script never fills in or estimates missing scores. The plotter
-requires validation result files for each configured seed and prints the exact
-seed IDs included in the figures.
+plots every seed with a validation result file in the selected run folder and
+prints the exact seed IDs included in the figures. Use `--seeds 42,43` to
+restrict the plot to specific seeds; explicitly requested seeds must all have
+validation result files.
 
 ### Dataset-specific modules
 
