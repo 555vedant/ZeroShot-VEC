@@ -2,39 +2,50 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from utils.config import _find_kaggle_feelingblue_paths
+from utils.config import find_emoart_paths
 
 
-class KaggleFeelingBluePathTests(unittest.TestCase):
-    def test_discovers_score_file_and_sibling_image_directory(self):
+class EmoArtPathDiscoveryTests(unittest.TestCase):
+    def test_discovers_annotation_and_images_at_dataset_root(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            input_dir = Path(temporary_directory)
-            corpus_dir = input_dir / "feelingblue-data" / "corpora"
-            score_file = corpus_dir / "feelingblue_relative_scores.csv"
-            image_dir = corpus_dir / "wikiart"
+            root = Path(temporary_directory) / "emoart"
+            image_dir = root / "images"
             image_dir.mkdir(parents=True)
-            score_file.write_text("emotion,image_id,filename,score\n", encoding="utf-8")
+            annotation_file = root / "Annotation.json"
+            annotation_file.touch()
 
-            paths = _find_kaggle_feelingblue_paths(input_dir)
+            paths = find_emoart_paths([root])
 
-            self.assertEqual(paths, (score_file, image_dir))
+            self.assertEqual(paths, (root, annotation_file, image_dir))
 
-    def test_ambiguous_score_files_require_explicit_paths(self):
+    def test_discovers_nested_annotation_directory(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            input_dir = Path(temporary_directory)
-            for dataset_name in ("dataset-a", "dataset-b"):
-                corpus_dir = input_dir / dataset_name / "corpora"
-                corpus_dir.mkdir(parents=True)
-                (corpus_dir / "feelingblue_relative_scores.csv").touch()
+            root = Path(temporary_directory) / "mounted-input"
+            dataset_root = root / "emoart-data"
+            image_dir = dataset_root / "images"
+            annotation_dir = dataset_root / "metadata"
+            image_dir.mkdir(parents=True)
+            annotation_dir.mkdir()
+            annotation_file = annotation_dir / "Annotation.json"
+            annotation_file.touch()
 
-            with self.assertRaisesRegex(ValueError, "Multiple FeelingBlue score files"):
-                _find_kaggle_feelingblue_paths(input_dir)
+            paths = find_emoart_paths([root])
 
-    def test_returns_none_when_score_file_is_not_mounted(self):
+            self.assertEqual(paths, (dataset_root, annotation_file, image_dir))
+
+    def test_reports_multiple_annotation_files(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            self.assertIsNone(
-                _find_kaggle_feelingblue_paths(Path(temporary_directory))
-            )
+            root = Path(temporary_directory)
+            for name in ("first", "second"):
+                (root / name).mkdir()
+                (root / name / "Annotation.json").touch()
+
+            with self.assertRaisesRegex(ValueError, "Multiple Annotation.json"):
+                find_emoart_paths([root])
+
+    def test_returns_none_when_annotation_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            self.assertIsNone(find_emoart_paths([Path(temporary_directory)]))
 
 
 if __name__ == "__main__":

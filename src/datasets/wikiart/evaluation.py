@@ -70,7 +70,7 @@ def _rejection_calibration(model, dataset, candidate_emotions, device):
 
 
 def evaluate():
-    if Config.DATASET_NAME != "artemis":
+    if Config.DATASET_NAME not in {"artemis", "emoart"}:
         raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"

@@ -17,7 +17,7 @@ Traditional emotion classification systems are limited to a fixed set of labels.
 | Vision + Text Encoder | OpenAI CLIP (`ViT-B/32`) |
 | Framework             | PyTorch                  |
 | Language              | Python 3.10+             |
-| Datasets              | WikiArt, ArtEmis, FeelingBlue |
+| Datasets              | WikiArt, ArtEmis, EmoArt |
 
 ---
 
@@ -26,11 +26,14 @@ Traditional emotion classification systems are limited to a fixed set of labels.
 ```
 data/
 ├── wikiart/       # Painting images
-└── artemis/       # Emotion annotations
+├── artemis/       # Emotion annotations
+└── emoart/        # EmoArt annotations and extracted images (optional)
 ```
 
 - **WikiArt** — painting images across styles and artists
 - **ArtEmis** — human-annotated emotional responses to paintings
+- **EmoArt** — paintings with dominant-emotion, visual, and affective
+  annotations
 
 Together they provide the image–emotion pairs used for training.
 
@@ -68,11 +71,12 @@ blocks and visual projection with CLIP's symmetric multi-positive contrastive
 loss. The text encoder remains frozen so the adapted image representation
 stays aligned with unseen emotion words for zero-shot evaluation. Multiple
 emotion annotations for the same image are treated as positives rather than
-false negatives. Evaluation uses an art-specific prompt ensemble, including
-contextual emotion descriptions rather than only emotion names. This follows
-the prompt-sensitivity findings of Widhoelzl and Takmaz, “Decoding Emotions in
-Abstract Art” (2024, arXiv:2405.06319). The source `pairs.json` is never
-regenerated automatically when it already exists.
+false negatives. EmoArt contributes its annotated `dominant_emotion` labels
+to the same image/emotion-pair pipeline. Evaluation uses an art-specific
+prompt ensemble, including contextual emotion descriptions rather than only
+emotion names. This follows the prompt-sensitivity findings of Widhoelzl and
+Takmaz, “Decoding Emotions in Abstract Art” (2024, arXiv:2405.06319).
+Existing manifests are not regenerated automatically.
 
 On Kaggle, training automatically uses every visible CUDA GPU through
 DataParallel and runs fast image decoding/preprocessing in parallel workers.
@@ -87,15 +91,15 @@ GPU receives work on every training step. Set `TRAIN_NUM_WORKERS=0` when the
 runtime does not support worker processes.
 
 General evaluation uses the same seen-emotion and image-disjoint training
-split as training. Strict zero-shot evaluation is reported separately on the
-held-out emotions. The pair-matching threshold is selected to maximize F1 on
-seen validation data, then reused for zero-shot evaluation; the fixed `0.5`
-cutoff is not meaningful for temperature-scaled CLIP logits.
+split as training for both ArtEmis and EmoArt. Strict zero-shot evaluation is
+reported separately on the held-out emotions. The pair-matching threshold is
+selected to maximize F1 on seen validation data, then reused for zero-shot
+evaluation; the fixed `0.5` cutoff is not meaningful for temperature-scaled
+CLIP logits.
 
 The multi-run pipeline trains all configured seeds first, then evaluates each
-seed. For ArtEmis, it runs `src/evaluate.py` followed by
-`src/zero-short-evaluation.py` for each seed, so the seen-validation threshold
-is available before zero-shot evaluation.
+seed on seen validation and strict zero-shot data. The seen-validation
+threshold is available before zero-shot evaluation.
 
 To train and evaluate with the configured seed count while keeping the data
 split fixed:
@@ -127,61 +131,51 @@ python src/plot_evaluation_results.py
 
 The script selects the latest evaluated run automatically and saves figures in
 its `figures/` subdirectory. To select a specific run, pass
-`--run-dir /path/to/multi_run_folder`. ArtEmis produces separate classification
-and ranking figures; dots show individual seeds and diamonds/error bars show
-the mean and sample standard deviation. If zero-shot result files are missing,
-the available validation results are still plotted and the missing coverage
-is reported; the script never fills in or estimates missing scores. The plotter
-plots every seed with a validation result file in the selected run folder and
-prints the exact seed IDs included in the figures. Use `--seeds 42,43` to
-restrict the plot to specific seeds; explicitly requested seeds must all have
-validation result files.
+`--run-dir /path/to/multi_run_folder`. ArtEmis and EmoArt produce separate
+classification and ranking figures; dots show individual seeds and
+diamonds/error bars show the mean and sample standard deviation. If zero-shot
+result files are missing, the available validation results are still plotted
+and the missing coverage is reported; the script never fills in or estimates
+missing scores. The plotter plots every seed with a validation result file in
+the selected run folder and prints the exact seed IDs included in the figures.
+Use `--seeds 42,43` to restrict the plot to specific seeds; explicitly
+requested seeds must all have validation result files.
 
 ### Dataset-specific modules
 
 Dataset-specific loaders and evaluators are grouped under
-`src/datasets/wikiart/` and `src/datasets/feelingblue/`. Shared training,
-model, image/text processing, and evaluation helpers remain in `src/`.
+`src/datasets/wikiart/`. EmoArt uses the same image/emotion-pair loader,
+training loop, validation evaluator, and strict label-held-out zero-shot
+evaluator as ArtEmis.
 
-The same model and training loop can use FeelingBlue's derived relative-score
-CSV. In Kaggle, attach the FeelingBlue dataset as an input. The code searches
-for this layout automatically:
+EmoArt preprocessing reads `Annotation.json`, extracts
+`description.third_section.dominant_emotion` and `image_path`, resolves
+annotations against the extracted image tree, and creates a separate
+`emoart_pairs.json` manifest. Unmatched annotations are counted and reported.
+The source schema is documented in the
+[EmoArt dataset card](https://huggingface.co/datasets/printblue/EmoArt-130k).
 
-```text
-/kaggle/input/<FeelingBlue dataset>/
-└── corpora/
-    ├── feelingblue_relative_scores.csv
-    └── wikiart/
-        └── <image files referenced by the CSV>
-```
-
-Select FeelingBlue before importing project modules or starting the pipeline:
+The supplied Kaggle download script stores the dataset at
+`/kaggle/working/emoart` and extracts archives under `images/`. After running
+that download cell, select EmoArt before importing project modules:
 
 ```python
 import os
-os.environ["CLIP_DATASET_NAME"] = "feelingblue"
+os.environ["CLIP_DATASET_NAME"] = "emoart"
 ```
 
-If the score CSV or images use a different layout, set `FEELINGBLUE_SCORE_FILE`
-and `FEELINGBLUE_IMAGE_DIR` to their exact Kaggle paths. If Kaggle has multiple
-matching score files, these explicit paths are required. The image directory
-can also fall back to the configured WikiArt input directory.
-
-FeelingBlue scores are used as relative rankings: training compares images
-for the same emotion, and validation reports macro Spearman correlation and
-pairwise ranking accuracy. Images are split before training to prevent an
-image appearing in both train and validation. FeelingBlue does not run the
-ArtEmis held-out-emotion zero-shot evaluation because its score task uses the
-emotions during training.
-
-Run the same configured training entry point:
+Then run the multi-seed pipeline from the repository root:
 
 ```bash
-python src/evaluate_multiple_runs.py
+python src/evaluate_multiple_runs.py --epochs 5
 ```
 
-It trains each configured seed and evaluates FeelingBlue ranking metrics.
-Set `CLIP_DATASET_NAME` to `"artemis"` to use the WikiArt–ArtEmis
+The code discovers `/kaggle/working/emoart/Annotation.json` and its sibling
+`images/` directory automatically. For a different location, set `EMOART_ROOT`
+before importing project modules. The generated pair manifest is written to
+the working directory, not into the dataset source.
+
+Select `CLIP_DATASET_NAME=artemis` to use the existing WikiArt–ArtEmis
 pipeline.
 
 ---

@@ -89,11 +89,10 @@ def _build_zero_shot_eval_dataset(split_seed, val_split):
 
 
 def evaluate():
-    if Config.DATASET_NAME != "artemis":
+    if Config.DATASET_NAME not in {"artemis", "emoart"}:
         raise ValueError(
-            "Strict zero-shot emotion evaluation is only defined for the "
-            "ArtEmis pair dataset. FeelingBlue uses relative-score ranking; "
-            "run src/evaluate.py for its validation metrics."
+            "Strict zero-shot emotion evaluation requires an image/emotion-pair "
+            "dataset such as ArtEmis or EmoArt."
         )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"

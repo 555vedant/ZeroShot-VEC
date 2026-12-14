@@ -2,12 +2,15 @@ import json
 import ast
 import shutil
 import pandas as pd
+import re
 from pathlib import Path
+from collections import defaultdict
 import kagglehub
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
+from src.datasets.common import format_emotion_prompt, normalize_emotion_text
 from utils.config import Config
 
 
@@ -61,6 +64,174 @@ def get_dataset_roots():
     return wikiart_path, artemis_path
 
 
+def _emoart_annotation_records(payload):
+    if isinstance(payload, list):
+        records = payload
+    elif isinstance(payload, dict):
+        nested_records = payload.get("annotations")
+        if isinstance(nested_records, list):
+            records = nested_records
+        elif "image_path" in payload:
+            records = [payload]
+        else:
+            records = list(payload.values())
+    else:
+        raise ValueError("EmoArt Annotation.json must contain a JSON list or object.")
+
+    records = [record for record in records if isinstance(record, dict)]
+    if not records:
+        raise ValueError("No annotation objects were found in EmoArt Annotation.json.")
+    return records
+
+
+def _path_key(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).casefold())
+
+
+def _resolve_emoart_image(image_value, image_root, image_paths, paths_by_name):
+    image_root = Path(image_root).resolve()
+    normalized = str(image_value or "").strip().replace("\\", "/")
+    if not normalized:
+        return None, False
+
+    parts = [part for part in normalized.split("/") if part and part != "."]
+    while parts and parts[0].casefold() in {"images", "image"}:
+        parts.pop(0)
+    direct_path = image_root.joinpath(*parts)
+    if direct_path.is_file():
+        return direct_path.resolve(), False
+
+    basename_matches = paths_by_name.get(Path(normalized).name.casefold(), [])
+    if len(basename_matches) == 1:
+        return basename_matches[0], False
+
+    target_parts = tuple(_path_key(part) for part in parts if _path_key(part))
+    for suffix_length in range(min(len(target_parts), 5), 0, -1):
+        target_suffix = target_parts[-suffix_length:]
+        matches = [
+            path
+            for path in image_paths
+            if tuple(
+                _path_key(part)
+                for part in path.relative_to(image_root).parts[-suffix_length:]
+            )
+            == target_suffix
+        ]
+        if len(matches) == 1:
+            return matches[0], False
+        if len(matches) > 1:
+            return None, True
+
+    return None, len(basename_matches) > 1
+
+
+def build_emoart_pairs(annotation_file, image_dir):
+    annotation_file = Path(annotation_file)
+    image_root = Path(image_dir).resolve()
+    if not annotation_file.is_file():
+        raise FileNotFoundError(f"EmoArt annotation file not found: {annotation_file}")
+    if not image_root.is_dir():
+        raise FileNotFoundError(f"EmoArt image directory not found: {image_root}")
+
+    with annotation_file.open("r", encoding="utf-8") as file:
+        annotations = _emoart_annotation_records(json.load(file))
+
+    image_paths = sorted(
+        path.resolve()
+        for path in image_root.rglob("*")
+        if path.is_file()
+        and path.suffix.casefold() in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+    )
+    if not image_paths:
+        raise RuntimeError(f"No supported EmoArt images found under {image_root}")
+
+    paths_by_name = defaultdict(list)
+    for path in image_paths:
+        paths_by_name[path.name.casefold()].append(path)
+
+    pair_records = {}
+    missing_images = 0
+    ambiguous_images = 0
+    missing_emotions = 0
+    for annotation in annotations:
+        description = annotation.get("description")
+        if not isinstance(description, dict):
+            description = {}
+        third_section = description.get("third_section")
+        if not isinstance(third_section, dict):
+            third_section = {}
+        emotion_value = third_section.get(
+            "dominant_emotion",
+            annotation.get("dominant_emotion", ""),
+        )
+        emotion = (
+            normalize_emotion_text(emotion_value)
+            if isinstance(emotion_value, str)
+            else ""
+        )
+        image_value = annotation.get("image_path", annotation.get("image", ""))
+        if not emotion:
+            missing_emotions += 1
+            continue
+
+        image_path, is_ambiguous = _resolve_emoart_image(
+            image_value,
+            image_root,
+            image_paths,
+            paths_by_name,
+        )
+        if image_path is None:
+            if is_ambiguous:
+                ambiguous_images += 1
+            else:
+                missing_images += 1
+            continue
+
+        relative_path = image_path.relative_to(image_root.resolve()).as_posix()
+        key = (str(image_path), emotion)
+        pair_records[key] = {
+            "image": str(image_path),
+            "image_rel": relative_path,
+            "text": format_emotion_prompt(emotion),
+            "emotion": emotion,
+        }
+
+    pairs = list(pair_records.values())
+    if not pairs:
+        raise RuntimeError(
+            "No EmoArt annotation/image pairs were matched. Check the annotation "
+            "paths, extracted image directory, and dominant_emotion fields."
+        )
+
+    return pairs, {
+        "annotations": len(annotations),
+        "pairs": len(pairs),
+        "images": len({record["image"] for record in pairs}),
+        "missing_images": missing_images,
+        "ambiguous_images": ambiguous_images,
+        "missing_emotions": missing_emotions,
+    }
+
+
+def preprocess_emoart():
+    pairs, stats = build_emoart_pairs(
+        Config.EMOART_ANNOTATION_FILE,
+        Config.EMOART_IMAGE_DIR,
+    )
+    Config.DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with Config.DATA_FILE.open("w", encoding="utf-8") as file:
+        json.dump(pairs, file)
+    print(
+        "EmoArt manifest created | "
+        f"annotations={stats['annotations']} | pairs={stats['pairs']} | "
+        f"images={stats['images']} | missing_images={stats['missing_images']} | "
+        f"ambiguous_images={stats['ambiguous_images']} | "
+        f"missing_emotions={stats['missing_emotions']}"
+    )
+    print(f"Saved to: {Config.DATA_FILE}")
+    return Config.DATA_FILE
+
+
 # IMAGE INDEX (USING classes.csv)
 def build_image_index(wikiart_root):
     csv_path = _find_file(wikiart_root, "classes.csv")
@@ -112,10 +283,11 @@ def get_top_emotions(row, k=2):
 
 # PREPROCESSING
 def preprocess():
+    if Config.DATASET_NAME == "emoart":
+        return preprocess_emoart()
     if Config.DATASET_NAME != "artemis":
         raise RuntimeError(
-            "preprocess.py creates the ArtEmis pairs.json only. FeelingBlue "
-            "uses its relative-score CSV directly and does not need preprocessing."
+            f"Unsupported dataset for preprocessing: {Config.DATASET_NAME}"
         )
 
     wikiart_root, artemis_root = get_dataset_roots()

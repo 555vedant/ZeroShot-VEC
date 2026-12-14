@@ -1,5 +1,3 @@
-import torch
-
 from utils.config import Config
 
 
@@ -51,7 +49,6 @@ def collate_fn(batch):
     texts = [item["text"] for item in batch]
     emotions = [item.get("emotion") for item in batch]
     image_keys = [item.get("image_key") for item in batch]
-    scores = [item.get("score") for item in batch]
     inputs = get_processor()(
         text=texts,
         images=images,
@@ -63,6 +60,4 @@ def collate_fn(batch):
     inputs["raw_texts"] = texts
     inputs["raw_emotions"] = emotions
     inputs["image_keys"] = image_keys
-    if all(score is not None for score in scores):
-        inputs["raw_scores"] = torch.tensor(scores, dtype=torch.float32)
     return inputs

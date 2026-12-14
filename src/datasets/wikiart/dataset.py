@@ -105,6 +105,7 @@ def compute_zero_shot_emotion_split(records):
 
 def compute_zero_shot_split_signature(split_plan):
     payload = {
+        "dataset_name": getattr(Config, "DATASET_NAME", "artemis"),
         "seen_emotions": sorted(split_plan.get("seen_emotions", [])),
         "holdout_emotions": sorted(split_plan.get("holdout_emotions", [])),
         "source": split_plan.get("source", "unknown"),
@@ -212,7 +213,7 @@ class ArtDataset(Dataset):
             if not resolved:
                 continue
 
-            emotion = normalize_emotion_text(text)
+            emotion = normalize_emotion_text(item.get("emotion") or text)
 
             if allowed_set is not None and emotion not in allowed_set:
                 continue

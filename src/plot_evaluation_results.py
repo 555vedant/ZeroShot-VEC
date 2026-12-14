@@ -25,13 +25,8 @@ ARTEMIS_RANKING_METRICS = (
     ("Hit@3", ("ranking", "hit_at_3")),
     ("Mean reciprocal rank", ("ranking", "mrr")),
 )
-FEELINGBLUE_METRICS = (
-    ("Macro Spearman", ("relative_ranking", "macro_spearman")),
-    ("Macro pairwise accuracy", ("relative_ranking", "macro_pairwise_accuracy")),
-    ("Pairwise accuracy", ("relative_ranking", "pairwise_accuracy")),
-)
-
 COLORS = {"validation": "#276FBF", "zero_shot": "#E07A2D"}
+PAIR_DATASETS = {"artemis", "emoart"}
 
 
 def _read_json(path):
@@ -70,7 +65,7 @@ def _result_paths(run_dir, dataset):
         yield (
             seed,
             validation_path,
-            zero_shot_path if dataset == "artemis" and zero_shot_path.is_file() else None,
+            zero_shot_path if dataset in PAIR_DATASETS and zero_shot_path.is_file() else None,
         )
 
 
@@ -78,9 +73,9 @@ def _load_runs(run_dir, dataset, expected_seeds=None):
     runs = []
     for seed, validation_path, zero_shot_path in _result_paths(run_dir, dataset):
         run = {"seed": seed, "validation": _read_json(validation_path)}
-        if dataset == "artemis" and zero_shot_path is not None:
+        if dataset in PAIR_DATASETS and zero_shot_path is not None:
             run["zero_shot"] = _read_json(zero_shot_path)
-        elif dataset == "artemis":
+        elif dataset in PAIR_DATASETS:
             run["zero_shot"] = None
             print(
                 f"Seed {seed}: zero-shot results missing; plotting its "
@@ -130,9 +125,9 @@ def _default_run_root():
     if Config.IS_KAGGLE:
         return Config.WORK_DIR / f"{Config.DATASET_NAME}_multi_run_results"
     folder = (
-        "feelingblue_multi_run_results"
-        if Config.DATASET_NAME == "feelingblue"
-        else "multi_run_results"
+        "multi_run_results"
+        if Config.DATASET_NAME == "artemis"
+        else f"{Config.DATASET_NAME}_multi_run_results"
     )
     return PROJECT_ROOT / "data" / folder
 
@@ -266,80 +261,6 @@ def _plot_artemis_metrics(runs, metrics, output_dir, filename, title):
     plt.close(figure)
 
 
-def _plot_feelingblue_metrics(runs, output_dir):
-    figure, axis = plt.subplots(figsize=(7.5, 4.8))
-    summaries = [
-        _metric_summary(runs, "validation", path)
-        for _, path in FEELINGBLUE_METRICS
-    ]
-    for metric_index, (label, path) in enumerate(FEELINGBLUE_METRICS):
-        summary = summaries[metric_index]
-        values = summary["values"]
-        mean = summary["mean"]
-        std = summary["std"]
-        jitter_width = min(0.07, 0.28 / max(len(values), 1))
-        for run_index, value in enumerate(values):
-            jitter = (run_index - (len(values) - 1) / 2) * jitter_width
-            axis.scatter(
-                metric_index + jitter,
-                value,
-                color=COLORS["validation"],
-                s=34,
-                alpha=0.72,
-                edgecolors="white",
-                linewidths=0.5,
-                zorder=3,
-            )
-        axis.errorbar(
-            metric_index,
-            mean,
-            yerr=std,
-            fmt="D",
-            color="#1F2937",
-            markersize=6,
-            capsize=4,
-            linewidth=1.5,
-            zorder=4,
-        )
-
-    axis.set_xticks(range(len(FEELINGBLUE_METRICS)))
-    axis.set_xticklabels([label for label, _ in FEELINGBLUE_METRICS])
-    values = [
-        value
-        for summary in summaries
-        for value in summary["values"]
-    ]
-    low, high = min(values), max(values)
-    padding = max((high - low) * 0.2, 0.05)
-    axis.set_ylim(low - padding, high + padding)
-    axis.set_ylabel("Metric value (raw scale)")
-    axis.set_title("FeelingBlue relative-ranking metrics", loc="left",
-                   fontweight="bold", pad=12)
-    axis.grid(axis="y", color="#D9DEE7", linewidth=0.8)
-    axis.set_axisbelow(True)
-    axis.spines[["top", "right"]].set_visible(False)
-    axis.legend(
-        handles=[
-            Line2D([0], [0], marker="o", linestyle="", color=COLORS["validation"],
-                   label="Individual seeds"),
-            Line2D([0], [0], marker="D", linestyle="", color="#1F2937",
-                   label="Mean ± 1 SD"),
-        ],
-        frameon=False,
-        loc="best",
-    )
-    figure.text(
-        0.01,
-        0.01,
-        f"Independent runs: n={len(runs)}. Error bars show sample standard deviation.",
-        color="#596273",
-        fontsize=8,
-    )
-    figure.tight_layout(rect=(0, 0.05, 1, 1))
-    _save_figure(figure, output_dir, "feelingblue_metrics")
-    plt.close(figure)
-
-
 def _save_figure(figure, output_dir, filename):
     figure.savefig(output_dir / f"{filename}.png", dpi=300, bbox_inches="tight")
     figure.savefig(output_dir / f"{filename}.pdf", bbox_inches="tight")
@@ -401,7 +322,9 @@ def main():
         }
     )
 
-    if Config.DATASET_NAME == "artemis":
+    if Config.DATASET_NAME in PAIR_DATASETS:
+        dataset_title = "ArtEmis" if Config.DATASET_NAME == "artemis" else "EmoArt"
+        filename_prefix = Config.DATASET_NAME
         zero_shot_count = sum(run.get("zero_shot") is not None for run in runs)
         if zero_shot_count < len(runs):
             print(
@@ -412,18 +335,16 @@ def main():
             runs,
             ARTEMIS_CLASSIFICATION_METRICS,
             output_dir,
-            "artemis_classification_metrics",
-            "ArtEmis pair-matching performance",
+            f"{filename_prefix}_classification_metrics",
+            f"{dataset_title} pair-matching performance",
         )
         _plot_artemis_metrics(
             runs,
             ARTEMIS_RANKING_METRICS,
             output_dir,
-            "artemis_ranking_metrics",
-            "ArtEmis image-emotion ranking performance",
+            f"{filename_prefix}_ranking_metrics",
+            f"{dataset_title} image-emotion ranking performance",
         )
-    elif Config.DATASET_NAME == "feelingblue":
-        _plot_feelingblue_metrics(runs, output_dir)
     else:
         raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
 
@@ -431,7 +352,7 @@ def main():
         "Combined validation results from seeds: "
         + ", ".join(str(run["seed"]) for run in runs)
     )
-    if Config.DATASET_NAME == "artemis":
+    if Config.DATASET_NAME in PAIR_DATASETS:
         print(
             "Combined zero-shot results from seeds: "
             + ", ".join(

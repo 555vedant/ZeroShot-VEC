@@ -7,7 +7,7 @@ if __name__ == "__main__":
         f"CUDA available={__import__('torch').cuda.is_available()}",
         flush=True,
     )
-    if Config.DATASET_NAME == "artemis" and not Config.DATA_FILE.exists():
+    if Config.DATASET_NAME in {"artemis", "emoart"} and not Config.DATA_FILE.exists():
         from src.preprocess import preprocess
 
         print("Startup: dataset manifest missing; preprocessing...", flush=True)

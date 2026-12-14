@@ -17,11 +17,11 @@ from utils.config import Config
 
 
 class MultipleRunSummaryTests(unittest.TestCase):
-    def test_main_trains_every_seed_before_starting_evaluation(self):
+    def test_emoart_runs_validation_and_zero_shot_for_each_seed(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            source_file = root / "scores.csv"
-            source_file.write_text("emotion,score\n", encoding="utf-8")
+            source_file = root / "emoart_pairs.json"
+            source_file.write_text("[]", encoding="utf-8")
             output_dir = root / "runs"
             commands = []
 
@@ -29,34 +29,40 @@ class MultipleRunSummaryTests(unittest.TestCase):
                 commands.append((Path(script_path).name, env["RUN_SEED"]))
 
             def read_results(path):
-                if Path(path).name == "evaluation_results.json":
-                    return {
-                        "relative_ranking": {
-                            "macro_spearman": 0.6,
-                            "macro_pairwise_accuracy": 0.8,
-                            "pairwise_accuracy": 0.75,
-                        }
-                    }
-                raise AssertionError(f"Unexpected result file: {path}")
+                return {
+                    "pair_matching": {
+                        "accuracy": 0.7,
+                        "precision": 0.6,
+                        "recall": 0.8,
+                        "f1": 0.68,
+                        "auroc": 0.75,
+                    },
+                    "ranking": {"hit_at_1": 0.5, "hit_at_3": 0.9, "mrr": 0.7},
+                }
 
             output = io.StringIO()
             with (
                 patch.object(Config, "TRAINING_SEEDS", (42, 43)),
-                patch.object(Config, "DATASET_NAME", "feelingblue"),
+                patch.object(Config, "DATASET_NAME", "emoart"),
+                patch.object(Config, "DATA_FILE", source_file),
                 patch.object(Config, "IS_KAGGLE", False),
                 patch.object(Config, "WORK_DIR", root),
-                patch.object(Config, "FEELINGBLUE_SCORE_FILE", source_file),
-                patch.object(Config, "FEELINGBLUE_IMAGE_DIR", root / "images"),
                 patch.object(Config, "SPLIT_SEED", 42),
                 patch.object(Config, "CLASS_WEIGHT_POWER", 0.5),
                 patch.object(Config, "CLASS_WEIGHT_MAX", 4.0),
-                patch.object(sys, "argv", [
-                    "evaluate_multiple_runs.py",
-                    "--output-dir",
-                    str(output_dir),
-                ]),
-                patch("src.evaluate_multiple_runs._run_command", side_effect=record_command),
-                patch("src.evaluate_multiple_runs._read_json", side_effect=read_results),
+                patch.object(
+                    sys,
+                    "argv",
+                    ["evaluate_multiple_runs.py", "--output-dir", str(output_dir)],
+                ),
+                patch(
+                    "src.evaluate_multiple_runs._run_command",
+                    side_effect=record_command,
+                ),
+                patch(
+                    "src.evaluate_multiple_runs._read_json",
+                    side_effect=read_results,
+                ),
                 redirect_stdout(output),
             ):
                 main()
@@ -67,46 +73,34 @@ class MultipleRunSummaryTests(unittest.TestCase):
                     ("train.py", "42"),
                     ("train.py", "43"),
                     ("evaluate.py", "42"),
+                    ("zero-short-evaluation.py", "42"),
                     ("evaluate.py", "43"),
+                    ("zero-short-evaluation.py", "43"),
                 ],
             )
             self.assertIn("Final evaluation metrics across 2 seed(s)", output.getvalue())
 
-    def test_prints_per_seed_metrics_and_aggregate_without_report_files(self):
+    def test_emoart_reports_per_seed_metrics_and_aggregate(self):
+        metric_paths = (("validation", "pair_matching", "f1"),)
         runs = [
-            {
-                "seed": 42,
-                "validation": {
-                    "relative_ranking": {
-                        "macro_spearman": 0.5,
-                        "macro_pairwise_accuracy": 0.8,
-                        "pairwise_accuracy": 0.75,
-                    }
-                },
-            },
-            {
-                "seed": 43,
-                "validation": {
-                    "relative_ranking": {
-                        "macro_spearman": 0.7,
-                        "macro_pairwise_accuracy": 0.9,
-                        "pairwise_accuracy": 0.85,
-                    }
-                },
-            },
+            {"seed": 42, "validation": {"pair_matching": {"f1": 0.5}}},
+            {"seed": 43, "validation": {"pair_matching": {"f1": 0.7}}},
         ]
-        aggregate = _aggregate(runs, METRICS["feelingblue"])
+        aggregate = _aggregate(runs, metric_paths)
         output = io.StringIO()
 
         with redirect_stdout(output):
-            _print_final_metrics(runs, aggregate, METRICS["feelingblue"])
+            _print_final_metrics(runs, aggregate, metric_paths)
 
         report = output.getvalue()
         self.assertIn("seed 42", report)
         self.assertIn("seed 43", report)
         self.assertIn("Mean ± Std", report)
-        self.assertIn("85.00% ± 7.07%", report)
-        self.assertIn("Macro Spearman", report)
+        self.assertIn("60.00% ± 14.14%", report)
+
+    def test_metric_registry_includes_artemis_and_emoart(self):
+        self.assertEqual(METRICS["emoart"], METRICS["artemis"])
+        self.assertIn(("zero_shot", "ranking", "mrr"), METRICS["emoart"])
 
     def test_checkpoint_past_total_epoch_budget_starts_a_fresh_run(self):
         stale_checkpoint = {

@@ -37,45 +37,45 @@ def resolve_local_wikiart_path() -> Path:
     return candidates[0].resolve()
 
 
-def _find_kaggle_feelingblue_paths(input_dir, fallback_image_dir=None):
-    input_dir = Path(input_dir)
-    if not input_dir.is_dir():
-        return None
+def find_emoart_paths(roots):
+    for candidate in roots:
+        if candidate is None:
+            continue
+        root = Path(candidate).expanduser()
+        if not root.is_dir():
+            continue
 
-    score_files = sorted(
-        dataset_dir / "corpora" / "feelingblue_relative_scores.csv"
-        for dataset_dir in input_dir.iterdir()
-        if dataset_dir.is_dir()
-        and (dataset_dir / "corpora" / "feelingblue_relative_scores.csv").is_file()
-    )
-    if not score_files:
-        return None
+        annotation_files = [root / "Annotation.json"]
+        if not annotation_files[0].is_file():
+            annotation_files = sorted(root.rglob("Annotation.json"))
+        if len(annotation_files) > 1:
+            raise ValueError(
+                f"Multiple Annotation.json files found under {root}; "
+                "set EMOART_ROOT to the exact dataset directory."
+            )
+        if not annotation_files or not annotation_files[0].is_file():
+            continue
 
-    preferred = [
-        path for path in score_files
-        if "feelingblue" in path.parents[1].name.lower()
-    ]
-    if len(preferred) == 1:
-        score_file = preferred[0]
-    elif len(score_files) == 1:
-        score_file = score_files[0]
-    else:
-        raise ValueError(
-            "Multiple FeelingBlue score files were found under /kaggle/input. "
-            "Set FEELINGBLUE_SCORE_FILE and FEELINGBLUE_IMAGE_DIR explicitly."
+        annotation_file = annotation_files[0]
+        dataset_roots = [annotation_file.parent]
+        dataset_roots.extend(
+            parent
+            for parent in annotation_file.parents
+            if parent not in dataset_roots
         )
-
-    image_candidates = [
-        score_file.parent / "wikiart",
-        score_file.parent / "WikiArt",
-    ]
-    if fallback_image_dir is not None:
-        image_candidates.append(Path(fallback_image_dir))
-    image_dir = next(
-        (path for path in image_candidates if path.is_dir()),
-        image_candidates[0],
-    )
-    return score_file, image_dir
+        dataset_root = next(
+            (
+                parent
+                for parent in dataset_roots
+                if (parent / "images").is_dir() or (parent / "Images").is_dir()
+            ),
+            annotation_file.parent,
+        )
+        image_dir = dataset_root / "images"
+        if not image_dir.is_dir():
+            image_dir = dataset_root / "Images"
+        return dataset_root, annotation_file, image_dir
+    return None
 
 
 def _configured_training_seeds(value):
@@ -92,11 +92,11 @@ def _configured_training_seeds(value):
 
 class Config:
 
-    # Select "artemis" or "feelingblue" for the shared training pipeline.
-    DATASET_NAME = os.getenv("CLIP_DATASET_NAME", "feelingblue").strip().lower()
-    if DATASET_NAME not in {"artemis", "feelingblue"}:
+    # EmoArt and ArtEmis use the shared image/emotion-pair training pipeline.
+    DATASET_NAME = os.getenv("CLIP_DATASET_NAME", "emoart").strip().lower()
+    if DATASET_NAME not in {"artemis", "emoart"}:
         raise ValueError(
-            "CLIP_DATASET_NAME must be either 'artemis' or 'feelingblue'."
+            "CLIP_DATASET_NAME must be either 'artemis' or 'emoart'."
         )
 
     # ENV DETECTION
@@ -135,62 +135,47 @@ class Config:
             return webapp_path
         return default_path
 
-    DATA_FILE = Path(
-        os.getenv(
-            "CLIP_DATA_FILE",
-            str(_prefer_webapp(WORK_DIR / "pairs.json", "pairs.json")),
-        )
+    _emoart_root_override = os.getenv("EMOART_ROOT")
+    _emoart_paths = find_emoart_paths(
+        [
+            _emoart_root_override,
+            Path("/kaggle/working/emoart") if IS_KAGGLE else None,
+            Path("/tmp/emoart") if IS_KAGGLE else None,
+            Path("/kaggle/input") if IS_KAGGLE else None,
+            PROJECT_ROOT / "data" / "emoart",
+        ]
     )
-    _feelingblue_root_override = os.getenv("FEELINGBLUE_ROOT")
-    _feelingblue_score_override = os.getenv("FEELINGBLUE_SCORE_FILE")
-    _feelingblue_image_override = os.getenv("FEELINGBLUE_IMAGE_DIR")
-    _discovered_feelingblue = (
-        _find_kaggle_feelingblue_paths(Path("/kaggle/input"), BASE_PATH)
+    EMOART_ROOT = (
+        Path(_emoart_root_override).expanduser()
+        if _emoart_root_override
+        else _emoart_paths[0]
+        if _emoart_paths
+        else Path("/kaggle/working/emoart")
         if IS_KAGGLE
-        and not _feelingblue_root_override
-        and not _feelingblue_score_override
-        else None
+        else PROJECT_ROOT / "data" / "emoart"
     )
-
-    if _feelingblue_root_override:
-        FEELINGBLUE_ROOT = Path(_feelingblue_root_override).expanduser()
-    elif _discovered_feelingblue:
-        FEELINGBLUE_ROOT = _discovered_feelingblue[0].parents[1]
-    elif _feelingblue_score_override:
-        FEELINGBLUE_ROOT = Path(_feelingblue_score_override).expanduser().parents[1]
-    else:
-        FEELINGBLUE_ROOT = PROJECT_ROOT / "data" / "FeelingBlue"
-
-    FEELINGBLUE_SCORE_FILE = Path(
-        _feelingblue_score_override
-        or (
-            _discovered_feelingblue[0]
-            if _discovered_feelingblue
-            else FEELINGBLUE_ROOT / "corpora" / "feelingblue_relative_scores.csv"
+    EMOART_ANNOTATION_FILE = Path(
+        os.getenv(
+            "EMOART_ANNOTATION_FILE",
+            str(_emoart_paths[1] if _emoart_paths else EMOART_ROOT / "Annotation.json"),
         )
     ).expanduser()
-    if _feelingblue_image_override:
-        FEELINGBLUE_IMAGE_DIR = Path(_feelingblue_image_override).expanduser()
-    elif _discovered_feelingblue:
-        FEELINGBLUE_IMAGE_DIR = _discovered_feelingblue[1]
-    else:
-        _feelingblue_image_candidates = [
-            FEELINGBLUE_SCORE_FILE.parent / "wikiart",
-            FEELINGBLUE_SCORE_FILE.parent / "WikiArt",
-            BASE_PATH,
-        ]
-        FEELINGBLUE_IMAGE_DIR = next(
-            (
-                path
-                for path in _feelingblue_image_candidates
-                if path.is_dir()
-            ),
-            _feelingblue_image_candidates[0],
+    EMOART_IMAGE_DIR = Path(
+        os.getenv(
+            "EMOART_IMAGE_DIR",
+            str(_emoart_paths[2] if _emoart_paths else EMOART_ROOT / "images"),
         )
+    ).expanduser()
+    _default_data_file = (
+        Path(os.getenv("EMOART_DATA_FILE", str(WORK_DIR / "emoart_pairs.json")))
+        if DATASET_NAME == "emoart"
+        else _prefer_webapp(WORK_DIR / "pairs.json", "pairs.json")
+    )
+    DATA_FILE = Path(os.getenv("CLIP_DATA_FILE", str(_default_data_file)))
 
     DATASET_WORK_DIR = (
-        WORK_DIR / "feelingblue"
-        if DATASET_NAME == "feelingblue" and not os.getenv("CLIP_RUN_OUTPUT_DIR")
+        WORK_DIR / "emoart_results"
+        if DATASET_NAME == "emoart" and not os.getenv("CLIP_RUN_OUTPUT_DIR")
         else WORK_DIR
     )
     OUTPUT_MODELS_DIR = DATASET_WORK_DIR / "models"
@@ -198,7 +183,7 @@ class Config:
     OUTPUT_RESULTS_DIR = DATASET_WORK_DIR / "results"
     _default_checkpoint = (
         OUTPUT_MODELS_DIR / "best_model.pt"
-        if IS_KAGGLE or DATASET_NAME == "feelingblue"
+        if IS_KAGGLE or DATASET_NAME == "emoart"
         else _prefer_webapp(WORK_DIR / "clip_model.pth", "clip_model.pth")
     )
     CHECKPOINT_FILE = Path(

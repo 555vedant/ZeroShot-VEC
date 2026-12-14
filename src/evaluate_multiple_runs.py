@@ -14,30 +14,27 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from utils.config import Config
 
 
+PAIR_DATASET_METRICS = (
+    ("validation", "pair_matching", "accuracy"),
+    ("validation", "pair_matching", "precision"),
+    ("validation", "pair_matching", "recall"),
+    ("validation", "pair_matching", "f1"),
+    ("validation", "pair_matching", "auroc"),
+    ("validation", "ranking", "hit_at_1"),
+    ("validation", "ranking", "hit_at_3"),
+    ("validation", "ranking", "mrr"),
+    ("zero_shot", "pair_matching", "accuracy"),
+    ("zero_shot", "pair_matching", "precision"),
+    ("zero_shot", "pair_matching", "recall"),
+    ("zero_shot", "pair_matching", "f1"),
+    ("zero_shot", "pair_matching", "auroc"),
+    ("zero_shot", "ranking", "hit_at_1"),
+    ("zero_shot", "ranking", "hit_at_3"),
+    ("zero_shot", "ranking", "mrr"),
+)
 METRICS = {
-    "artemis": (
-        ("validation", "pair_matching", "accuracy"),
-        ("validation", "pair_matching", "precision"),
-        ("validation", "pair_matching", "recall"),
-        ("validation", "pair_matching", "f1"),
-        ("validation", "pair_matching", "auroc"),
-        ("validation", "ranking", "hit_at_1"),
-        ("validation", "ranking", "hit_at_3"),
-        ("validation", "ranking", "mrr"),
-        ("zero_shot", "pair_matching", "accuracy"),
-        ("zero_shot", "pair_matching", "precision"),
-        ("zero_shot", "pair_matching", "recall"),
-        ("zero_shot", "pair_matching", "f1"),
-        ("zero_shot", "pair_matching", "auroc"),
-        ("zero_shot", "ranking", "hit_at_1"),
-        ("zero_shot", "ranking", "hit_at_3"),
-        ("zero_shot", "ranking", "mrr"),
-    ),
-    "feelingblue": (
-        ("validation", "relative_ranking", "macro_spearman"),
-        ("validation", "relative_ranking", "macro_pairwise_accuracy"),
-        ("validation", "relative_ranking", "pairwise_accuracy"),
-    ),
+    "artemis": PAIR_DATASET_METRICS,
+    "emoart": PAIR_DATASET_METRICS,
 }
 
 
@@ -209,6 +206,22 @@ def main():
         parser.error("--class-weight-power must be non-negative.")
     if args.epochs < 1:
         parser.error("--epochs must be at least 1.")
+    if Config.DATASET_NAME not in METRICS:
+        raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
+
+    if not Config.DATA_FILE.is_file():
+        from src.preprocess import preprocess
+
+        print(
+            f"Dataset manifest not found at {Config.DATA_FILE}; "
+            f"preprocessing {Config.DATASET_NAME}...",
+            flush=True,
+        )
+        preprocess()
+    if not Config.DATA_FILE.is_file():
+        raise FileNotFoundError(
+            f"Dataset manifest was not created: {Config.DATA_FILE}"
+        )
 
     output_dir = args.output_dir
     if output_dir is None:
@@ -218,9 +231,9 @@ def main():
             else PROJECT_ROOT
             / "data"
             / (
-                "feelingblue_multi_run_results"
-                if Config.DATASET_NAME == "feelingblue"
-                else "multi_run_results"
+                "multi_run_results"
+                if Config.DATASET_NAME == "artemis"
+                else f"{Config.DATASET_NAME}_multi_run_results"
             )
         )
         output_dir = output_root / datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -233,12 +246,7 @@ def main():
         )
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    is_feelingblue = Config.DATASET_NAME == "feelingblue"
-    source_data_file = Path(
-        Config.FEELINGBLUE_SCORE_FILE if is_feelingblue else Config.DATA_FILE
-    ).resolve()
-    if not source_data_file.is_file():
-        raise FileNotFoundError(f"Dataset input file not found: {source_data_file}")
+    source_data_file = Path(Config.DATA_FILE).resolve()
 
     runs = []
     for seed in args.seeds:
@@ -258,11 +266,7 @@ def main():
                 "CLIP_CHECKPOINT_PATH": str(run_dir / "models" / "best_model.pt"),
             }
         )
-        if is_feelingblue:
-            run_env["FEELINGBLUE_SCORE_FILE"] = str(source_data_file)
-            run_env["FEELINGBLUE_IMAGE_DIR"] = str(Config.FEELINGBLUE_IMAGE_DIR)
-        else:
-            run_env["CLIP_DATA_FILE"] = str(source_data_file)
+        run_env["CLIP_DATA_FILE"] = str(source_data_file)
 
         print(f"\n===== Training seed {seed} =====", flush=True)
         _run_command(PROJECT_ROOT / "src" / "train.py", run_env)
@@ -279,14 +283,13 @@ def main():
             "seed": seed,
             "validation": _read_json(results_dir / "evaluation_results.json"),
         }
-        if not is_feelingblue:
-            _run_command(
-                PROJECT_ROOT / "src" / "zero-short-evaluation.py",
-                run_env,
-            )
-            run_result["zero_shot"] = _read_json(
-                results_dir / "zero_shot_evaluation_results.json"
-            )
+        _run_command(
+            PROJECT_ROOT / "src" / "zero-short-evaluation.py",
+            run_env,
+        )
+        run_result["zero_shot"] = _read_json(
+            results_dir / "zero_shot_evaluation_results.json"
+        )
         run_results.append(run_result)
 
     metric_paths = METRICS[Config.DATASET_NAME]

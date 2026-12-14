@@ -16,10 +16,6 @@ from src.datasets.wikiart.dataset import (
     compute_zero_shot_emotion_split,
     compute_zero_shot_split_signature,
 )
-from src.datasets.feelingblue.dataset import (
-    FeelingBlueDataset,
-    relative_ranking_loss,
-)
 from src.model import CLIPFineTuner
 from src.sampling import class_balanced_record_weights
 from utils.config import Config
@@ -342,16 +338,12 @@ def _run_epoch(
     total_kd_loss = 0.0
     total_positive_loss = 0.0
     total_negative_loss = 0.0
-    total_ranking_loss = 0.0
     total_positive_logit = 0.0
     total_negative_logit = 0.0
     total_valid_negatives = 0
     total_gradient_norm = 0.0
     nonfinite_batches = 0
     batch_records = []
-    validation_rank_logits = []
-    validation_rank_scores = []
-    validation_rank_emotions = []
     steps = 0
     skipped = 0
 
@@ -374,17 +366,11 @@ def _run_epoch(
 
         emotions = batch.pop("raw_emotions", None)
         image_keys = batch.pop("image_keys", None)
-        raw_scores = batch.pop("raw_scores", None)
         batch.pop("raw_texts", None)
 
         if not emotions or not image_keys:
             skipped += 1
             continue
-        is_relative_ranking = (
-            getattr(dataset, "task_type", None) == "relative_ranking"
-        )
-        if is_relative_ranking and raw_scores is None:
-            raise RuntimeError("FeelingBlue batches must include relative scores.")
 
         batch = _move_to_device(batch, device=device, non_blocking=non_blocking)
         if train_mode:
@@ -402,78 +388,47 @@ def _run_epoch(
                         f"{'Train' if train_mode else 'Validation'}: first batch forward pass...",
                         flush=True,
                     )
-                if is_relative_ranking:
-                    pos_logits = model.pair_logits(
-                        pixel_values=batch["pixel_values"],
-                        input_ids=batch["input_ids"],
-                        attention_mask=batch["attention_mask"],
-                        temperature=Config.TEMPERATURE,
-                    )
-                    ranking_loss = relative_ranking_loss(
-                        pos_logits,
-                        emotions,
-                        raw_scores,
-                    )
-                    if not train_mode:
-                        validation_rank_logits.append(pos_logits.detach().float().cpu())
-                        validation_rank_scores.append(
-                            torch.as_tensor(raw_scores, dtype=torch.float32).cpu()
-                        )
-                        validation_rank_emotions.extend(emotions)
-                    neg_logits = None
-                    zero_loss = ranking_loss * 0.0
-                    loss_components = {
-                        "total": ranking_loss,
-                        "positive_loss": zero_loss,
-                        "negative_loss": zero_loss,
-                        "ranking_loss": ranking_loss,
-                    }
-                    bce_loss = ranking_loss
-                    kd_loss = zero_loss
-                    loss = ranking_loss
-                else:
-                    logits = model.contrastive_logits(
-                        pixel_values=batch["pixel_values"],
-                        input_ids=batch["input_ids"],
-                        attention_mask=batch["attention_mask"],
-                    )
-                    contrastive_loss = _multi_positive_contrastive_loss(
-                        logits, image_keys, emotions, dataset
-                    )
-                    positive_mask = torch.zeros(
-                        logits.shape,
-                        dtype=torch.bool,
-                        device=logits.device,
-                    )
-                    for row, (image_key, emotion) in enumerate(zip(image_keys, emotions)):
-                        image_emotions = dataset.image_to_emotions.get(image_key, {emotion})
-                        for column, candidate_emotion in enumerate(emotions):
-                            if candidate_emotion in image_emotions:
-                                positive_mask[row, column] = True
-                    hard_negative_loss = _hard_negative_margin_loss(
-                        logits,
-                        positive_mask,
-                        getattr(Config, "HARD_NEGATIVE_MARGIN", 0.05),
-                    )
-                    hard_negative_weight = float(
-                        getattr(Config, "HARD_NEGATIVE_WEIGHT", 0.0)
-                    )
-                    pos_indices = torch.arange(logits.shape[0], device=device)
-                    pos_logits = logits[pos_indices, pos_indices]
-                    negative_mask = ~torch.eye(
-                        logits.shape[0], dtype=torch.bool, device=device
-                    )
-                    neg_logits = logits.masked_fill(~negative_mask, float("-inf"))
-                    neg_logits = neg_logits.max(dim=1).values
-                    loss_components = {
-                        "total": contrastive_loss + hard_negative_weight * hard_negative_loss,
-                        "positive_loss": contrastive_loss,
-                        "negative_loss": hard_negative_loss,
-                        "ranking_loss": torch.zeros_like(contrastive_loss),
-                    }
-                    bce_loss = contrastive_loss
-                    kd_loss = torch.zeros((), device=device)
-                    loss = loss_components["total"]
+                logits = model.contrastive_logits(
+                    pixel_values=batch["pixel_values"],
+                    input_ids=batch["input_ids"],
+                    attention_mask=batch["attention_mask"],
+                )
+                contrastive_loss = _multi_positive_contrastive_loss(
+                    logits, image_keys, emotions, dataset
+                )
+                positive_mask = torch.zeros(
+                    logits.shape,
+                    dtype=torch.bool,
+                    device=logits.device,
+                )
+                for row, (image_key, emotion) in enumerate(zip(image_keys, emotions)):
+                    image_emotions = dataset.image_to_emotions.get(image_key, {emotion})
+                    for column, candidate_emotion in enumerate(emotions):
+                        if candidate_emotion in image_emotions:
+                            positive_mask[row, column] = True
+                hard_negative_loss = _hard_negative_margin_loss(
+                    logits,
+                    positive_mask,
+                    getattr(Config, "HARD_NEGATIVE_MARGIN", 0.05),
+                )
+                hard_negative_weight = float(
+                    getattr(Config, "HARD_NEGATIVE_WEIGHT", 0.0)
+                )
+                pos_indices = torch.arange(logits.shape[0], device=device)
+                pos_logits = logits[pos_indices, pos_indices]
+                negative_mask = ~torch.eye(
+                    logits.shape[0], dtype=torch.bool, device=device
+                )
+                neg_logits = logits.masked_fill(~negative_mask, float("-inf"))
+                neg_logits = neg_logits.max(dim=1).values
+                loss_components = {
+                    "total": contrastive_loss + hard_negative_weight * hard_negative_loss,
+                    "positive_loss": contrastive_loss,
+                    "negative_loss": hard_negative_loss,
+                }
+                bce_loss = contrastive_loss
+                kd_loss = torch.zeros((), device=device)
+                loss = loss_components["total"]
 
         if not torch.isfinite(loss).item():
             nonfinite_batches += 1
@@ -509,20 +464,15 @@ def _run_epoch(
         total_kd_loss += kd_loss.item()
         total_positive_loss += loss_components["positive_loss"].item()
         total_negative_loss += loss_components["negative_loss"].item()
-        total_ranking_loss += loss_components["ranking_loss"].item()
         total_positive_logit += pos_logits.detach().float().mean().item()
         if neg_logits is not None:
             total_negative_logit += neg_logits.detach().float().mean().item()
-        valid_negative_count = (
-            0
-            if is_relative_ranking
-            else sum(
-                1
-                for image_key in image_keys
-                if any(
-                    name not in dataset.image_to_emotions.get(image_key, set())
-                    for name in dataset.emotions
-                )
+        valid_negative_count = sum(
+            1
+            for image_key in image_keys
+            if any(
+                name not in dataset.image_to_emotions.get(image_key, set())
+                for name in dataset.emotions
             )
         )
         total_valid_negatives += valid_negative_count
@@ -536,7 +486,6 @@ def _run_epoch(
                     "batch_bce": bce_loss.item(),
                     "positive_pair_loss": loss_components["positive_loss"].item(),
                     "negative_pair_loss": loss_components["negative_loss"].item(),
-                    "ranking_loss": loss_components["ranking_loss"].item(),
                     "learning_rate": (
                         optimizer.param_groups[0]["lr"] if optimizer is not None else 0.0
                     ),
@@ -560,18 +509,11 @@ def _run_epoch(
                 }
             )
 
-        if is_relative_ranking and train_mode and step % 50 == 0:
-            print(
-                f"Step {step} | Relative ranking loss {bce_loss.item():.4f} | "
-                f"Grad {gradient_norm:.4f} | "
-                f"Mean score {pos_logits.detach().float().mean().item():.4f}"
-            )
-        elif train_mode and step % 50 == 0:
+        if train_mode and step % 50 == 0:
             print(
                 f"Step {step} | BCE {bce_loss.item():.4f} | "
                 f"Pos {loss_components['positive_loss'].item():.4f} | "
                 f"Neg {loss_components['negative_loss'].item():.4f} | "
-                f"Rank {loss_components['ranking_loss'].item():.4f} | "
                 f"Grad {gradient_norm:.4f} | "
                 f"PosLogit {pos_logits.detach().float().mean().item():.4f} | "
                 f"NegLogit {neg_logits.detach().float().mean().item():.4f}"
@@ -585,16 +527,6 @@ def _run_epoch(
 
     avg_loss = total_loss / max(steps, 1)
     avg_bce_loss = total_bce_loss / max(steps, 1)
-    avg_ranking_loss = total_ranking_loss / max(steps, 1)
-    if not train_mode and validation_rank_logits:
-        validation_loss = relative_ranking_loss(
-            torch.cat(validation_rank_logits),
-            validation_rank_emotions,
-            torch.cat(validation_rank_scores),
-        ).item()
-        avg_loss = validation_loss
-        avg_bce_loss = validation_loss
-        avg_ranking_loss = validation_loss
     result = (
         avg_loss,
         avg_bce_loss,
@@ -610,7 +542,6 @@ def _run_epoch(
         "kd": total_kd_loss / max(steps, 1),
         "positive_pair_loss": total_positive_loss / max(steps, 1),
         "negative_pair_loss": total_negative_loss / max(steps, 1),
-        "ranking_loss": avg_ranking_loss,
         "positive_logit_avg": total_positive_logit / max(steps, 1),
         "negative_logit_avg": total_negative_logit / max(steps, 1),
         "learning_rate": (
@@ -630,7 +561,7 @@ def _append_training_history(epoch, phase, metrics):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     fields = [
         "epoch", "phase", "batch", "batch_bce", "bce", "positive_pair_loss",
-        "negative_pair_loss", "ranking_loss", "learning_rate", "gradient_norm",
+        "negative_pair_loss", "learning_rate", "gradient_norm",
         "positive_logit_avg", "negative_logit_avg", "emotion_distribution",
         "valid_negatives", "skipped_batches", "nonfinite_batches",
     ]
@@ -641,7 +572,6 @@ def _append_training_history(epoch, phase, metrics):
             "bce": metrics["bce"],
             "positive_pair_loss": metrics["positive_pair_loss"],
             "negative_pair_loss": metrics["negative_pair_loss"],
-            "ranking_loss": metrics["ranking_loss"],
             "learning_rate": metrics["learning_rate"],
             "gradient_norm": metrics["gradient_norm"],
             "positive_logit_avg": metrics["positive_logit_avg"],
@@ -684,7 +614,7 @@ def train():
     val_split = getattr(Config, "VAL_SPLIT", 0.2)
 
     print("Training startup: loading all dataset records...", flush=True)
-    if Config.DATASET_NAME == "artemis":
+    if Config.DATASET_NAME in {"artemis", "emoart"}:
         all_dataset = ArtDataset(
             split="all", val_ratio=val_split, split_seed=split_seed
         )
@@ -723,24 +653,6 @@ def train():
             split_seed=split_seed,
             allowed_emotions=seen_emotions,
             excluded_image_keys=holdout_image_keys,
-        )
-    elif Config.DATASET_NAME == "feelingblue":
-        all_dataset = FeelingBlueDataset(
-            split="all", val_ratio=val_split, split_seed=split_seed
-        )
-        train_dataset = FeelingBlueDataset(
-            split="train", val_ratio=val_split, split_seed=split_seed
-        )
-        val_dataset = FeelingBlueDataset(
-            split="val", val_ratio=val_split, split_seed=split_seed
-        )
-        split_signature = all_dataset.split_signature
-        print(
-            "FeelingBlue split | "
-            f"train={len(train_dataset)} records, validation={len(val_dataset)} "
-            f"records, emotions={all_dataset.emotions}; images are split before "
-            "training so the same image cannot occur in both sets.",
-            flush=True,
         )
     else:
         raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
@@ -899,23 +811,12 @@ def train():
             val_loss, val_bce, val_kd, val_steps, val_skipped = train_loss, train_bce, train_kd, 0, 0
             val_metrics = train_metrics
 
-        if getattr(train_dataset, "task_type", None) == "relative_ranking":
-            print(
-                f"Epoch {epoch + 1} | Train ranking loss: "
-                f"{train_metrics['ranking_loss']:.4f} | "
-                f"Train total: {train_loss:.4f} (steps={train_steps}, "
-                f"skipped={train_skipped}) | "
-                f"Validation ranking loss: {val_metrics['ranking_loss']:.4f} "
-                f"(steps={val_steps}, skipped={val_skipped})"
-            )
-        else:
-            print(
-                f"Epoch {epoch + 1} | Train BCE: {train_bce:.4f} | "
-                f"Train KD: {train_kd:.4f} | Train Total: {train_loss:.4f} "
-                f"(steps={train_steps}, skipped={train_skipped}) | "
-                f"Val BCE: {val_bce:.4f} | Val KD: {val_kd:.4f} | "
-                f"Val Total: {val_loss:.4f} (steps={val_steps}, skipped={val_skipped})"
-            )
+        print(
+            f"Epoch {epoch + 1} | Train contrastive loss: {train_bce:.4f} | "
+            f"Train total: {train_loss:.4f} (steps={train_steps}, "
+            f"skipped={train_skipped}) | Validation contrastive loss: {val_bce:.4f} "
+            f"(steps={val_steps}, skipped={val_skipped})"
+        )
         _append_training_history(epoch + 1, "train", train_metrics)
         _append_training_history(epoch + 1, "validation", val_metrics)
         scheduler.step()
@@ -929,11 +830,7 @@ def train():
         checkpoint_due = True
         # Select by supervised validation matching/ranking loss; KD is a training
         # regularizer and should not decide which checkpoint is deployed.
-        selection_metric = (
-            val_metrics["ranking_loss"]
-            if getattr(train_dataset, "task_type", None) == "relative_ranking"
-            else val_bce
-        )
+        selection_metric = val_bce
         improved = selection_metric < best_loss
 
         # Persist progress only at configured checkpoint boundaries.

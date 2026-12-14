@@ -8,9 +8,7 @@ from utils.config import Config
 
 
 def evaluate():
-    if Config.DATASET_NAME == "feelingblue":
-        from src.datasets.feelingblue.evaluation import evaluate as evaluate_dataset
-    elif Config.DATASET_NAME == "artemis":
+    if Config.DATASET_NAME in {"artemis", "emoart"}:
         from src.datasets.wikiart.evaluation import evaluate as evaluate_dataset
     else:
         raise ValueError(f"Unsupported dataset: {Config.DATASET_NAME}")
