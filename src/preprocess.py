@@ -88,7 +88,7 @@ def _path_key(value):
     return re.sub(r"[^a-z0-9]", "", str(value).casefold())
 
 
-def _resolve_emoart_image(image_value, image_root, image_paths, paths_by_name):
+def _resolve_emoart_image(image_value, image_root, paths_by_name):
     image_root = Path(image_root).resolve()
     normalized = str(image_value or "").strip().replace("\\", "/")
     if not normalized:
@@ -110,7 +110,7 @@ def _resolve_emoart_image(image_value, image_root, image_paths, paths_by_name):
         target_suffix = target_parts[-suffix_length:]
         matches = [
             path
-            for path in image_paths
+            for path in basename_matches
             if tuple(
                 _path_key(part)
                 for part in path.relative_to(image_root).parts[-suffix_length:]
@@ -136,14 +136,19 @@ def build_emoart_pairs(annotation_file, image_dir):
     with annotation_file.open("r", encoding="utf-8") as file:
         annotations = _emoart_annotation_records(json.load(file))
 
-    image_paths = sorted(
-        path.resolve()
-        for path in image_root.rglob("*")
-        if path.is_file()
-        and path.suffix.casefold() in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-    )
+    print(f"Indexing extracted EmoArt images under {image_root}...", flush=True)
+    supported_extensions = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+    image_paths = []
+    for path in image_root.rglob("*"):
+        if path.suffix.casefold() not in supported_extensions or not path.is_file():
+            continue
+        image_paths.append(path.resolve())
+        if len(image_paths) % 10000 == 0:
+            print(f"Indexed {len(image_paths):,} EmoArt images...", flush=True)
+    image_paths.sort()
     if not image_paths:
         raise RuntimeError(f"No supported EmoArt images found under {image_root}")
+    print(f"Found {len(image_paths):,} supported EmoArt images.", flush=True)
 
     paths_by_name = defaultdict(list)
     for path in image_paths:
@@ -153,7 +158,12 @@ def build_emoart_pairs(annotation_file, image_dir):
     missing_images = 0
     ambiguous_images = 0
     missing_emotions = 0
-    for annotation in annotations:
+    for index, annotation in enumerate(annotations, start=1):
+        if index % 10000 == 0:
+            print(
+                f"Matched {index:,}/{len(annotations):,} EmoArt annotations...",
+                flush=True,
+            )
         description = annotation.get("description")
         if not isinstance(description, dict):
             description = {}
@@ -177,7 +187,6 @@ def build_emoart_pairs(annotation_file, image_dir):
         image_path, is_ambiguous = _resolve_emoart_image(
             image_value,
             image_root,
-            image_paths,
             paths_by_name,
         )
         if image_path is None:

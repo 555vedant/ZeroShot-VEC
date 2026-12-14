@@ -20,6 +20,9 @@ class EmoArtPreprocessingTests(unittest.TestCase):
             extracted_dir.mkdir(parents=True)
             image_path = extracted_dir / "painting_001.jpg"
             Image.new("RGB", (4, 4), color=(100, 20, 30)).save(image_path)
+            duplicate_name_path = image_dir / "Lyrical_Abstraction" / image_path.name
+            duplicate_name_path.parent.mkdir(parents=True)
+            Image.new("RGB", (4, 4), color=(20, 100, 30)).save(duplicate_name_path)
             annotation_file = root / "Annotation.json"
             annotation_file.write_text(
                 json.dumps(
