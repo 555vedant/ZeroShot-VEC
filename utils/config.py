@@ -37,6 +37,47 @@ def resolve_local_wikiart_path() -> Path:
     return candidates[0].resolve()
 
 
+def _find_kaggle_feelingblue_paths(input_dir, fallback_image_dir=None):
+    input_dir = Path(input_dir)
+    if not input_dir.is_dir():
+        return None
+
+    score_files = sorted(
+        dataset_dir / "corpora" / "feelingblue_relative_scores.csv"
+        for dataset_dir in input_dir.iterdir()
+        if dataset_dir.is_dir()
+        and (dataset_dir / "corpora" / "feelingblue_relative_scores.csv").is_file()
+    )
+    if not score_files:
+        return None
+
+    preferred = [
+        path for path in score_files
+        if "feelingblue" in path.parents[1].name.lower()
+    ]
+    if len(preferred) == 1:
+        score_file = preferred[0]
+    elif len(score_files) == 1:
+        score_file = score_files[0]
+    else:
+        raise ValueError(
+            "Multiple FeelingBlue score files were found under /kaggle/input. "
+            "Set FEELINGBLUE_SCORE_FILE and FEELINGBLUE_IMAGE_DIR explicitly."
+        )
+
+    image_candidates = [
+        score_file.parent / "wikiart",
+        score_file.parent / "WikiArt",
+    ]
+    if fallback_image_dir is not None:
+        image_candidates.append(Path(fallback_image_dir))
+    image_dir = next(
+        (path for path in image_candidates if path.is_dir()),
+        image_candidates[0],
+    )
+    return score_file, image_dir
+
+
 def _configured_training_seeds(value):
     try:
         seeds = tuple(int(item.strip()) for item in value.split(",") if item.strip())
@@ -100,21 +141,52 @@ class Config:
             str(_prefer_webapp(WORK_DIR / "pairs.json", "pairs.json")),
         )
     )
-    FEELINGBLUE_ROOT = Path(
-        os.getenv("FEELINGBLUE_ROOT", str(PROJECT_ROOT / "data" / "FeelingBlue"))
-    ).expanduser()
+    _feelingblue_root_override = os.getenv("FEELINGBLUE_ROOT")
+    _feelingblue_score_override = os.getenv("FEELINGBLUE_SCORE_FILE")
+    _feelingblue_image_override = os.getenv("FEELINGBLUE_IMAGE_DIR")
+    _discovered_feelingblue = (
+        _find_kaggle_feelingblue_paths(Path("/kaggle/input"), BASE_PATH)
+        if IS_KAGGLE
+        and not _feelingblue_root_override
+        and not _feelingblue_score_override
+        else None
+    )
+
+    if _feelingblue_root_override:
+        FEELINGBLUE_ROOT = Path(_feelingblue_root_override).expanduser()
+    elif _discovered_feelingblue:
+        FEELINGBLUE_ROOT = _discovered_feelingblue[0].parents[1]
+    elif _feelingblue_score_override:
+        FEELINGBLUE_ROOT = Path(_feelingblue_score_override).expanduser().parents[1]
+    else:
+        FEELINGBLUE_ROOT = PROJECT_ROOT / "data" / "FeelingBlue"
+
     FEELINGBLUE_SCORE_FILE = Path(
-        os.getenv(
-            "FEELINGBLUE_SCORE_FILE",
-            str(FEELINGBLUE_ROOT / "corpora" / "feelingblue_relative_scores.csv"),
+        _feelingblue_score_override
+        or (
+            _discovered_feelingblue[0]
+            if _discovered_feelingblue
+            else FEELINGBLUE_ROOT / "corpora" / "feelingblue_relative_scores.csv"
         )
     ).expanduser()
-    FEELINGBLUE_IMAGE_DIR = Path(
-        os.getenv(
-            "FEELINGBLUE_IMAGE_DIR",
-            str(FEELINGBLUE_ROOT / "corpora" / "wikiart"),
+    if _feelingblue_image_override:
+        FEELINGBLUE_IMAGE_DIR = Path(_feelingblue_image_override).expanduser()
+    elif _discovered_feelingblue:
+        FEELINGBLUE_IMAGE_DIR = _discovered_feelingblue[1]
+    else:
+        _feelingblue_image_candidates = [
+            FEELINGBLUE_SCORE_FILE.parent / "wikiart",
+            FEELINGBLUE_SCORE_FILE.parent / "WikiArt",
+            BASE_PATH,
+        ]
+        FEELINGBLUE_IMAGE_DIR = next(
+            (
+                path
+                for path in _feelingblue_image_candidates
+                if path.is_dir()
+            ),
+            _feelingblue_image_candidates[0],
         )
-    ).expanduser()
 
     DATASET_WORK_DIR = (
         WORK_DIR / "feelingblue"

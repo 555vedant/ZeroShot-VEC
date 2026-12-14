@@ -144,33 +144,35 @@ Dataset-specific loaders and evaluators are grouped under
 model, image/text processing, and evaluation helpers remain in `src/`.
 
 The same model and training loop can use FeelingBlue's derived relative-score
-CSV. Set `Config.DATASET_NAME` to `"feelingblue"` in `utils/config.py`, then set
-`Config.FEELINGBLUE_ROOT` to the Kaggle input folder. The expected layout is:
+CSV. In Kaggle, attach the FeelingBlue dataset as an input. The code searches
+for this layout automatically:
 
 ```text
-<FeelingBlue root>/
+/kaggle/input/<FeelingBlue dataset>/
 └── corpora/
     ├── feelingblue_relative_scores.csv
     └── wikiart/
         └── <image files referenced by the CSV>
 ```
 
-In a Kaggle Notebook, set these before importing project modules or starting
-the pipeline:
+Select FeelingBlue before importing project modules or starting the pipeline:
 
 ```python
 import os
 os.environ["CLIP_DATASET_NAME"] = "feelingblue"
-os.environ["FEELINGBLUE_ROOT"] = "/kaggle/input/<your-feelingblue-dataset>"
 ```
 
-Alternatively, set `FEELINGBLUE_SCORE_FILE` and `FEELINGBLUE_IMAGE_DIR`
-environment variables to the exact paths. FeelingBlue scores are used as
-relative rankings: training compares images for the same emotion, and
-validation reports macro Spearman correlation and pairwise ranking accuracy.
-Images are split before training to prevent an image appearing in both train
-and validation. FeelingBlue does not run the ArtEmis held-out-emotion
-zero-shot evaluation because its score task uses the emotions during training.
+If the score CSV or images use a different layout, set `FEELINGBLUE_SCORE_FILE`
+and `FEELINGBLUE_IMAGE_DIR` to their exact Kaggle paths. If Kaggle has multiple
+matching score files, these explicit paths are required. The image directory
+can also fall back to the configured WikiArt input directory.
+
+FeelingBlue scores are used as relative rankings: training compares images
+for the same emotion, and validation reports macro Spearman correlation and
+pairwise ranking accuracy. Images are split before training to prevent an
+image appearing in both train and validation. FeelingBlue does not run the
+ArtEmis held-out-emotion zero-shot evaluation because its score task uses the
+emotions during training.
 
 Run the same configured training entry point:
 
@@ -179,7 +181,7 @@ python src/evaluate_multiple_runs.py
 ```
 
 It trains each configured seed and evaluates FeelingBlue ranking metrics.
-Change `Config.DATASET_NAME` back to `"artemis"` to use the WikiArt–ArtEmis
+Set `CLIP_DATASET_NAME` to `"artemis"` to use the WikiArt–ArtEmis
 pipeline.
 
 ---
