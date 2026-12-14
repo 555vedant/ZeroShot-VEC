@@ -12,3 +12,4 @@ webapp/clip_model1.pth
 webapp/uploads/webapp/*.pth
 
 summary.md
+Arcitecure.md

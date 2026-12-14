@@ -52,7 +52,7 @@ def _configured_training_seeds(value):
 class Config:
 
     # Select "artemis" or "feelingblue" for the shared training pipeline.
-    DATASET_NAME = os.getenv("CLIP_DATASET_NAME", "artemis").strip().lower()
+    DATASET_NAME = os.getenv("CLIP_DATASET_NAME", "feelingblue").strip().lower()
     if DATASET_NAME not in {"artemis", "feelingblue"}:
         raise ValueError(
             "CLIP_DATASET_NAME must be either 'artemis' or 'feelingblue'."
@@ -142,7 +142,7 @@ class Config:
 
     # TRAINING
     BATCH_SIZE = int(os.getenv("TRAIN_BATCH_SIZE", "64"))
-    EPOCHS = int(os.getenv("TRAIN_EPOCHS", "3"))
+    EPOCHS = int(os.getenv("TRAIN_EPOCHS", "5"))
     RESUME_ADDITIONAL_EPOCHS = os.getenv("RESUME_ADDITIONAL_EPOCHS", "0") == "1"
     CHECKPOINT_INTVAL = 5
     # Adapt the image encoder to art while keeping CLIP's language space intact.
